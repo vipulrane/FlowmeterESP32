@@ -114,6 +114,8 @@ FlowmeterESP32_V2/
 
 ## Developer Handover & Quickstart
 
+For a beginner-friendly Windows walkthrough covering AWS account access, Terraform, manual IoT device provisioning, firmware upload, Wi-Fi setup, verification, costs, and cleanup, see [docs/SETUP_FROM_SCRATCH.md](docs/SETUP_FROM_SCRATCH.md).
+
 ### 1. Deploy AWS Cloud Infrastructure (Terraform)
 Ensure Terraform (`>= 1.5`) and AWS CLI (`aws configure`) are configured for your target AWS account:
 ```bash
@@ -138,7 +140,7 @@ Fill in:
 ### 3. Flash ESP32 Firmware
 * Open `firmware/FlowmeterESP32/FlowmeterESP32.ino` in Arduino IDE (or compile with `arduino-cli` targeting FQBN `esp32:esp32:esp32`, Board: `ESP32 Dev Module`).
 * Install CP210x / CH340 USB-UART drivers if the COM port does not appear on Windows.
-* Required libraries: `ModbusMaster`, `TinyGsmClient`, `PubSubClient`, `ArduinoJson`, plus standard ESP32 core libraries (`WiFi`, `WebServer`, `DNSServer`, `ESPmDNS`, `Preferences`, `WiFiClientSecure`, `Wire`).
+* Required external libraries: `ModbusMaster`, `PubSubClient`, and `ArduinoJson` 7.x. `PPP.h` and the standard Wi-Fi/web/network libraries come from the Espressif ESP32 core. (The current firmware source uses `PPP.h`; it does not include `TinyGsmClient`.)
 
 ### 4. Run the Cloud Web Dashboard Locally
 ```bash
