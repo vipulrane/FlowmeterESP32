@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Aura Flowmeter - Barcode Label Generator</title>
+<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+<style>
+  :root {
+    --bg-dark: #0b1329;
+    --card-bg: #111c38;
+    --border: #23355d;
+    --accent-cyan: #38bdf8;
+    --accent-emerald: #10b981;
+    --accent-amber: #f59e0b;
+    --text-main: #f8fafc;
+    --text-muted: #94a3b8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { background: var(--bg-dark); color: var(--text-main); padding: 24px; min-height: 100vh; }
+  .container { max-width: 920px; margin: 0 auto; }
+  .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+  .header h1 { font-size: 22px; color: var(--accent-cyan); }
+  .header p { color: var(--text-muted); font-size: 13px; margin-top: 4px; }
+
+  .notice-box {
+    background: rgba(245, 158, 11, 0.12); border: 1px solid var(--accent-amber);
+    padding: 14px 18px; border-radius: 8px; margin-bottom: 24px; font-size: 13px; line-height: 1.5; color: #fde68a;
+  }
+  .card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 22px; margin-bottom: 24px; }
+  .form-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-bottom: 18px; }
+  .form-group label { display: block; font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; }
+  .form-group input {
+    width: 100%; padding: 11px 13px; background: #070c1a; border: 1px solid var(--border);
+    border-radius: 8px; color: var(--text-main); font-size: 14px; font-weight: 600;
+  }
+  .form-group input:focus { outline: none; border-color: var(--accent-cyan); }
+
+  .btn { padding: 11px 18px; border-radius: 8px; font-size: 13px; font-weight: 700; cursor: pointer; border: none; display: inline-flex; align-items: center; gap: 8px; }
+  .btn-primary { background: #0284c7; color: white; }
+  .btn-success { background: #059669; color: white; }
+
+  .labels-container { display: flex; flex-direction: column; gap: 20px; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .barcode-sheet {
+    background: #ffffff; color: #000000; border-radius: 10px; padding: 20px;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.5); display: flex; flex-direction: column; align-items: center; border: 2px dashed #94a3b8;
+  }
+  .sheet-title { font-size: 13px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase; color: #1e293b; margin-bottom: 8px; text-align: center; }
+  .sheet-desc { font-size: 12px; color: #475569; margin-bottom: 14px; text-align: center; }
+  .barcode-svg-wrapper { background: #ffffff; padding: 10px 16px; border: 1px solid #e2e8f0; border-radius: 8px; display: flex; justify-content: center; width: 100%; }
+  svg { max-width: 100%; height: auto; }
+
+  @media print {
+    body { background: #ffffff !important; color: #000000 !important; padding: 0 !important; }
+    .header, .notice-box, .card, .btn { display: none !important; }
+    .barcode-sheet { border: 1px solid #000 !important; box-shadow: none !important; page-break-inside: avoid !important; }
+  }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <div class="header">
+    <div>
+      <h1>🏷️ AURA FLOWMETER — BARCODE GENERATOR</h1>
+      <p>Supports both Separate Reg 22 / Reg 23 Barcodes AND One Combined Barcode</p>
+    </div>
+    <button class="btn btn-success" onclick="window.print()">🖨️ Print Labels to Paper</button>
+  </div>
+
+  <div class="notice-box">
+    <strong>💡 Reminder for Laser Scanners:</strong> Laser scanners read best off <strong>printed paper</strong> (screen glass reflects the red laser). Click <strong>Print Labels to Paper</strong> to print on A4 paper or label stickers.
+  </div>
+
+  <div class="card">
+    <div class="form-grid">
+      <div class="form-group">
+        <label for="inp-device-id">Device Serial ID</label>
+        <input type="text" id="inp-device-id" value="139875032890" oninput="generateBarcodes()">
+      </div>
+      <div class="form-group">
+        <label for="inp-min-flow">Reg 22: Minimum Flow Rate</label>
+        <input type="number" id="inp-min-flow" min="0" max="65535" value="10" oninput="generateBarcodes()">
+      </div>
+      <div class="form-group">
+        <label for="inp-max-flow">Reg 23: Maximum Flow Rate</label>
+        <input type="number" id="inp-max-flow" min="0" max="65535" value="200" oninput="generateBarcodes()">
+      </div>
+    </div>
+    <div style="display: flex; justify-content: space-between; align-items: center;">
+      <span style="font-size: 12px; color: var(--text-muted);">
+        All barcodes below use standard <strong>Code 128</strong> and work automatically in <code>Factory_Configurator.html</code>.
+      </span>
+      <button class="btn btn-primary" onclick="generateBarcodes()">🔄 Refresh Barcodes</button>
+    </div>
+  </div>
+
+  <div class="labels-container">
+    <!-- OPTION A: TWO SEPARATE BARCODES -->
+    <div class="two-col">
+      <div class="barcode-sheet">
+        <div class="sheet-title">📉 Barcode 1: Min Flow Rate (Reg 22)</div>
+        <div class="sheet-desc">Writes ONLY <strong>Register 22</strong></div>
+        <div class="barcode-svg-wrapper"><svg id="barcode-min"></svg></div>
+        <div style="margin-top:8px; font-size:11px; color:#0284c7; font-weight:700;" id="lbl-min">MIN:10</div>
+      </div>
+
+      <div class="barcode-sheet">
+        <div class="sheet-title">📈 Barcode 2: Max Flow Rate (Reg 23)</div>
+        <div class="sheet-desc">Writes ONLY <strong>Register 23</strong></div>
+        <div class="barcode-svg-wrapper"><svg id="barcode-max"></svg></div>
+        <div style="margin-top:8px; font-size:11px; color:#059669; font-weight:700;" id="lbl-max">MAX:200</div>
+      </div>
+    </div>
+
+    <!-- OPTION B: ONE COMBINED BARCODE (MIN + MAX) -->
+    <div class="barcode-sheet">
+      <div class="sheet-title">⭐ Single Barcode: Min + Max Together (Reg 22 &amp; Reg 23)</div>
+      <div class="sheet-desc">One scan writes <strong>Reg 22 (Min)</strong> AND <strong>Reg 23 (Max)</strong> together</div>
+      <div class="barcode-svg-wrapper"><svg id="barcode-minmax"></svg></div>
+      <div style="margin-top:8px; font-size:11px; color:#0284c7; font-weight:700;" id="lbl-minmax">10/200</div>
+    </div>
+
+    <!-- OPTION C: FULL PROVISIONING BARCODE (ID + MIN + MAX) -->
+    <div class="barcode-sheet">
+      <div class="sheet-title">⚡ Master Factory Barcode: Device ID + Min (Reg 22) + Max (Reg 23)</div>
+      <div class="sheet-desc">One scan sets <strong>Device ID</strong>, <strong>Reg 22</strong>, and <strong>Reg 23</strong> all at once</div>
+      <div class="barcode-svg-wrapper"><svg id="barcode-all"></svg></div>
+      <div style="margin-top:8px; font-size:11px; color:#0284c7; font-weight:700;" id="lbl-all">139875032890/10/200</div>
+    </div>
+  </div>
+</div>
+
+<script>
+function generateBarcodes() {
+  const devId = document.getElementById('inp-device-id').value.trim() || "139875032890";
+  const minFlow = document.getElementById('inp-min-flow').value.trim() || "10";
+  const maxFlow = document.getElementById('inp-max-flow').value.trim() || "200";
+
+  const minStr = `MIN:${minFlow}`;
+  const maxStr = `MAX:${maxFlow}`;
+  const minMaxStr = `${minFlow}/${maxFlow}`;
+  const allStr = `${devId}/${minFlow}/${maxFlow}`;
+
+  document.getElementById('lbl-min').textContent = minStr;
+  document.getElementById('lbl-max').textContent = maxStr;
+  document.getElementById('lbl-minmax').textContent = minMaxStr;
+  document.getElementById('lbl-all').textContent = allStr;
+
+  if (typeof JsBarcode === 'function') {
+    const opts = { format: "CODE128", lineColor: "#000", width: 2.0, height: 65, displayValue: true, fontSize: 14, font: "monospace", margin: 10 };
+    JsBarcode("#barcode-min", minStr, opts);
+    JsBarcode("#barcode-max", maxStr, opts);
+    JsBarcode("#barcode-minmax", minMaxStr, { ...opts, width: 2.2, height: 70 });
+    JsBarcode("#barcode-all", allStr, { ...opts, width: 2.1, height: 70 });
+  }
+}
+
+window.addEventListener('load', generateBarcodes);
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# ==============================================================================
+# Example Terraform Variables for Flowmeter IoT Infrastructure
+# Copy this file to terraform.tfvars to customize your deployment.
+# ==============================================================================
+
+aws_region           = "ap-south-1"             # Mumbai Region (matching IoT endpoint)
+project_name         = "flowmeter-cloud"
+environment          = "dev"
+mqtt_telemetry_topic = "esp32/flowmeter/data"
+retention_days       = 90                       # Telemetry auto-expires after 90 days (TTL)

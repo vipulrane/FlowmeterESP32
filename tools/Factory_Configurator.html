@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Aura Flowmeter - Factory USB Barcode Configurator</title>
+<style>
+  :root {
+    --bg-dark: #0a0f1d;
+    --card-bg: #141d30;
+    --card-header: #1a263e;
+    --accent-cyan: #00f2fe;
+    --accent-blue: #0284c7;
+    --accent-emerald: #10b981;
+    --accent-amber: #f59e0b;
+    --accent-rose: #f43f5e;
+    --text-main: #f8fafc;
+    --text-muted: #94a3b8;
+    --border: #233350;
+    --font-mono: 'JetBrains Mono', 'Fira Code', Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+  body { background: var(--bg-dark); color: var(--text-main); min-height: 100vh; padding: 24px; display: flex; flex-direction: column; align-items: center; }
+  .app-container { width: 100%; max-width: 900px; display: flex; flex-direction: column; gap: 20px; }
+  
+  /* Header */
+  .top-bar { display: flex; justify-content: space-between; align-items: center; background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 16px 20px; }
+  .logo-title h1 { font-size: 18px; font-weight: 700; color: var(--accent-cyan); display: flex; align-items: center; gap: 8px; }
+  .logo-title p { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+  
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; border: none; transition: all 0.2s; }
+  .btn-primary { background: linear-gradient(135deg, #0284c7, #00f2fe); color: #0b1320; }
+  .btn-primary:hover { opacity: 0.9; transform: translateY(-1px); }
+  .btn-success { background: #10b981; color: white; }
+  .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text-muted); }
+  .btn-outline:hover { border-color: var(--accent-cyan); color: var(--text-main); }
+  
+  .status-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 9999px; font-size: 11px; font-weight: 600; font-family: var(--font-mono); }
+  .status-pill.disconnected { background: rgba(244, 63, 94, 0.15); color: #fb7185; border: 1px solid rgba(244, 63, 94, 0.3); }
+  .status-pill.connected { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+
+  /* Barcode Scanner Focus Hero Card */
+  .scan-hero-card {
+    background: linear-gradient(135deg, rgba(2, 132, 199, 0.15), rgba(0, 242, 254, 0.05));
+    border: 2px dashed rgba(0, 242, 254, 0.4);
+    border-radius: 14px;
+    padding: 24px;
+    text-align: center;
+    position: relative;
+    transition: all 0.3s;
+  }
+  .scan-hero-card.active-scan {
+    border-color: var(--accent-emerald);
+    background: rgba(16, 185, 129, 0.12);
+  }
+  .scan-hero-title { font-size: 16px; font-weight: 700; color: var(--accent-cyan); margin-bottom: 6px; }
+  .scan-hero-sub { font-size: 13px; color: var(--text-muted); margin-bottom: 16px; }
+  
+  .barcode-input-box {
+    width: 100%;
+    max-width: 500px;
+    margin: 0 auto;
+    padding: 16px 20px;
+    font-size: 20px;
+    font-family: var(--font-mono);
+    text-align: center;
+    letter-spacing: 2px;
+    font-weight: 700;
+    color: var(--accent-cyan);
+    background: #090e17;
+    border: 2px solid var(--border);
+    border-radius: 10px;
+    outline: none;
+    transition: border-color 0.2s;
+  }
+  .barcode-input-box:focus { border-color: var(--accent-cyan); box-shadow: 0 0 15px rgba(0, 242, 254, 0.25); }
+
+  /* 2-Column Layout */
+  .main-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  
+  .card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+  .card-head { background: var(--card-header); padding: 12px 18px; font-size: 13px; font-weight: 700; color: var(--text-main); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .card-body { padding: 18px; }
+
+  .form-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+  .form-row label { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+  .form-row input, .form-row select {
+    width: 100%; padding: 10px 12px; background: #090e17; border: 1px solid var(--border); border-radius: 6px; color: var(--text-main); font-size: 13px; outline: none;
+  }
+  .form-row input:focus, .form-row select:focus { border-color: var(--accent-cyan); }
+  
+  /* Console */
+  .terminal-box {
+    background: #060911;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #38bdf8;
+    height: 280px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    padding: 14px 20px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    background: #1e293b;
+    color: white;
+    box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+    display: none;
+    z-index: 1000;
+  }
+  .toast.show { display: block; animation: fadeIn 0.3s; }
+  .toast.success { background: #065f46; color: #34d399; border: 1px solid #10b981; }
+  .toast.error { background: #881337; color: #fb7185; border: 1px solid #f43f5e; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+</style>
+</head>
+<body>
+
+<div class="app-container">
+  <!-- Top Bar -->
+  <div class="top-bar">
+    <div class="logo-title">
+      <h1>⚡ AURA FLOWMETER</h1>
+      <p>Factory Bench & Assembly Line Barcode Provisioning Tool</p>
+    </div>
+    <div style="display: flex; align-items: center; gap: 12px;">
+      <span class="status-pill disconnected" id="connection-pill">DISCONNECTED</span>
+      <button class="btn btn-primary" id="btn-connect" onclick="toggleConnectSerial()">🔌 Connect to ESP32</button>
+    </div>
+  </div>
+
+  <!-- Hero Barcode Scanner Box -->
+  <div class="scan-hero-card" id="scan-hero">
+    <div class="scan-hero-title">🎯 USB HANDHELD BARCODE SCANNER TARGET</div>
+    <div class="scan-hero-sub">Plug your scanner into the PC, choose what to configure, click into the box, and pull the yellow trigger!</div>
+    
+    <div style="display:flex; justify-content:center; flex-wrap:wrap; gap: 18px; margin: 12px 0; font-size: 13px;">
+      <label style="cursor:pointer; display:flex; align-items:center; gap:6px;">
+        <input type="radio" name="scan-target" value="min" id="target-min">
+        <span style="color: #38bdf8; font-weight: bold;">📉 Min Flow (Reg 22)</span>
+      </label>
+      <label style="cursor:pointer; display:flex; align-items:center; gap:6px;">
+        <input type="radio" name="scan-target" value="max" id="target-max" checked>
+        <span style="color: #10b981; font-weight: bold;">📈 Max Flow (Reg 23)</span>
+      </label>
+      <label style="cursor:pointer; display:flex; align-items:center; gap:6px;">
+        <input type="radio" name="scan-target" value="device-id" id="target-device-id">
+        <span style="color: #cbd5e1; font-weight: bold;">🏷️ Device Serial ID</span>
+      </label>
+    </div>
+
+    <input type="text" id="barcode-input" class="barcode-input-box" placeholder="Scan MIN:10, MAX:200, 10/200, or 139875032890/10/200" autofocus>
+    <div style="margin-top: 10px; font-size: 11px; color: var(--text-muted);">
+      Auto-detects <code>MIN:...</code>, <code>MAX:...</code>, <code>min/max</code>, or <code>id/min/max</code> • Plain numbers program the selected target above
+    </div>
+  </div>
+
+  <!-- Main Grid -->
+  <div class="main-grid">
+    <!-- Left Column: Device Configuration Form -->
+    <div class="card">
+      <div class="card-head">
+        <span>⚙️ Active Device Configuration</span>
+        <button class="btn btn-outline" style="padding: 4px 10px; font-size: 11px;" onclick="requestConfig()">🔄 Read from ESP32</button>
+      </div>
+      <div class="card-body">
+        <div class="form-row">
+          <label for="cfg-device-id">Device Serial ID</label>
+          <input type="text" id="cfg-device-id" placeholder="e.g. FM-02">
+        </div>
+        <div class="form-row">
+          <label for="cfg-customer-id">Customer / Client ID</label>
+          <input type="text" id="cfg-customer-id" placeholder="e.g. 1014">
+        </div>
+        <div class="form-row">
+          <label for="cfg-model">Flowmeter Model Profile</label>
+          <select id="cfg-model">
+            <option value="Aura MagFlow 500">Aura MagFlow 500 (Modbus RTU)</option>
+            <option value="Krohne Optiflux 4000">Krohne Optiflux 4000 (Modbus RTU)</option>
+            <option value="Siemens MAG 5100W">Siemens MAG 5100W (RS485)</option>
+          </select>
+        </div>
+
+        <!-- Min & Max Flow Rate (Reg 22 & 23) Card -->
+        <div class="form-row" style="background: rgba(56, 189, 248, 0.08); padding: 12px; border-radius: 8px; border: 1px solid rgba(56, 189, 248, 0.25);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <label style="color: #38bdf8; font-weight: 700; margin: 0; font-size: 13px;">📊 Flow Rate Limits (Modbus Reg 22 &amp; 23)</label>
+            <button class="btn btn-primary" style="padding: 6px 12px; font-size: 11px;" onclick="sendWriteMinMax()">✍️ Write Reg 22 &amp; 23</button>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+            <div>
+              <label for="cfg-min-flow" style="font-size:11px; color:#38bdf8;">Reg 22: Min Flow Rate</label>
+              <input type="number" id="cfg-min-flow" min="0" max="65535" placeholder="e.g. 10" value="0">
+            </div>
+            <div>
+              <label for="cfg-max-flow" style="font-size:11px; color:#34d399;">Reg 23: Max Flow Rate</label>
+              <input type="number" id="cfg-max-flow" min="0" max="65535" placeholder="e.g. 200" value="0">
+            </div>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+          <div class="form-row">
+            <label for="cfg-slave-id">Modbus Slave ID</label>
+            <input type="number" id="cfg-slave-id" min="1" max="247" value="1">
+          </div>
+          <div class="form-row">
+            <label for="cfg-baud">Modbus Baud Rate</label>
+            <select id="cfg-baud">
+              <option value="9600">9600</option>
+              <option value="19200">19200</option>
+              <option value="38400">38400</option>
+            </select>
+          </div>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+          <div class="form-row">
+            <label for="cfg-flow-unit">Flow Unit (Reg 24)</label>
+            <select id="cfg-flow-unit">
+              <option value="0">0: L/h</option>
+              <option value="1">1: L/min</option>
+              <option value="2" selected>2: L/s</option>
+              <option value="3">3: m³/h</option>
+              <option value="4">4: m³/min</option>
+              <option value="5">5: m³/s</option>
+              <option value="6">6: kg/h</option>
+              <option value="7">7: kg/min</option>
+              <option value="8">8: kg/s</option>
+              <option value="9">9: t/h</option>
+              <option value="10">10: t/min</option>
+              <option value="11">11: t/s</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="cfg-vol-unit">Volume Unit (Reg 25)</label>
+            <select id="cfg-vol-unit">
+              <option value="0">0: 0.001 L</option>
+              <option value="1">1: 0.01 L</option>
+              <option value="2">2: 0.1 L</option>
+              <option value="3">3: 1 L</option>
+              <option value="4">4: 0.001 m³</option>
+              <option value="5">5: 0.01 m³</option>
+              <option value="6">6: 0.1 m³</option>
+              <option value="7" selected>7: 1 m³</option>
+              <option value="8">8: 1 kg</option>
+              <option value="9">9: 1 t</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <label for="cfg-damping">Damping Filter (seconds)</label>
+          <input type="number" id="cfg-damping" min="0" max="100" value="0">
+        </div>
+
+        <!-- WiFi Switching Box -->
+        <div class="form-row" style="background: rgba(16, 185, 129, 0.08); padding: 12px; border-radius: 8px; border: 1px solid rgba(16, 185, 129, 0.25);">
+          <label style="color: #34d399; font-weight: 700; margin-bottom: 8px; font-size: 13px;">📶 WiFi Network Configuration</label>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+            <input type="text" id="cfg-wifi-ssid" placeholder="WiFi SSID (2.4 GHz)">
+            <input type="password" id="cfg-wifi-pass" placeholder="WiFi Password">
+          </div>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-primary" style="flex: 1; padding: 8px 12px; font-size: 12px;" onclick="sendWifiConfig()">📶 Apply WiFi &amp; Reboot</button>
+            <button class="btn btn-outline" style="padding: 8px 12px; font-size: 12px; border-color: #f59e0b; color: #f59e0b;" onclick="if(confirm('Clear WiFi and open Flowmeter_Setup_AP (192.168.4.1)?')) sendSerialLine('RESET:WIFI')">📡 Open Setup AP</button>
+          </div>
+        </div>
+        
+        <div style="display: flex; gap: 10px; margin-top: 14px;">
+          <button class="btn btn-success" style="flex: 1;" onclick="sendSaveAllConfig()">💾 Save Parameters to ESP32</button>
+          <button class="btn btn-outline" style="border-color: #f59e0b; color: #f59e0b;" onclick="if(confirm('Reset flowmeter cumulative totalizer (Reg 96)?')) sendSerialLine('RESET:TOTALIZER\n')">⏮️ Reset Totalizer</button>
+          <button class="btn btn-outline" onclick="sendSerialLine('REBOOT\n')">🔄 Reboot</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: Live Serial Terminal -->
+    <div class="card">
+      <div class="card-head">
+        <span>📟 Live Serial Communication Log (115200)</span>
+        <button class="btn btn-outline" style="padding: 2px 8px; font-size: 11px;" onclick="clearLog()">Clear</button>
+      </div>
+      <div class="card-body" style="padding: 12px;">
+        <div class="terminal-box" id="terminal-log">Waiting for connection... Click "Connect to ESP32" above.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let port = null;
+let reader = null;
+let writer = null;
+let isConnected = false;
+let readBuffer = "";
+
+const barcodeInput = document.getElementById('barcode-input');
+const terminal = document.getElementById('terminal-log');
+const connPill = document.getElementById('connection-pill');
+const btnConnect = document.getElementById('btn-connect');
+
+// Audio chime for barcode scan
+function playSuccessBeep() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1200, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(1800, ctx.currentTime + 0.1);
+    gain.gain.setValueAtTime(0.2, ctx.currentTime);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.15);
+  } catch(e) {}
+}
+
+function showToast(msg, type='success') {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast show ' + type;
+  setTimeout(() => { t.className = 'toast'; }, 3000);
+}
+
+function logToTerminal(text) {
+  terminal.textContent += text;
+  terminal.scrollTop = terminal.scrollHeight;
+}
+
+function clearLog() {
+  terminal.textContent = "";
+}
+
+// Web Serial Connection
+async function toggleConnectSerial() {
+  if (isConnected) {
+    disconnectSerial();
+    return;
+  }
+
+  if (!("serial" in navigator)) {
+    alert("Web Serial API is not supported in this browser. Please open this file in Google Chrome or Microsoft Edge!");
+    return;
+  }
+
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+
+    isConnected = true;
+    connPill.textContent = "CONNECTED (115200)";
+    connPill.className = "status-pill connected";
+    btnConnect.textContent = "❌ Disconnect";
+    btnConnect.className = "btn btn-outline";
+
+    logToTerminal("\n✅ Connected to ESP32 Serial Port!\n");
+    showToast("Connected to ESP32 at 115200 baud!");
+
+    startReading();
+    setTimeout(() => { requestConfig(); }, 1000);
+  } catch (err) {
+    console.error(err);
+    port = null;
+    if (err.message && err.message.toLowerCase().includes("failed to open")) {
+      alert("Serial Port is currently BUSY!\n\nWindows only allows ONE app to use COM4 at a time.\n👉 Please close the Serial Monitor tab in Arduino IDE (or any other serial tool) and click 'Connect to ESP32' again.");
+    } else {
+      alert("Connection failed: " + err.message);
+    }
+  }
+}
+
+async function disconnectSerial() {
+  try {
+    if (reader) {
+      await reader.cancel();
+      reader = null;
+    }
+    if (writer) {
+      await writer.close();
+      writer = null;
+    }
+    if (port) {
+      await port.close();
+      port = null;
+    }
+  } catch (e) {}
+
+  isConnected = false;
+  connPill.textContent = "DISCONNECTED";
+  connPill.className = "status-pill disconnected";
+  btnConnect.textContent = "🔌 Connect to ESP32";
+  btnConnect.className = "btn btn-primary";
+  logToTerminal("\n⚠️ Disconnected from Serial Port.\n");
+}
+
+async function startReading() {
+  const textDecoder = new TextDecoderStream();
+  port.readable.pipeTo(textDecoder.writable);
+  reader = textDecoder.readable.getReader();
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        logToTerminal(value);
+        readBuffer += value;
+        processIncomingSerialLines();
+      }
+    }
+  } catch (err) {
+    console.warn("Reader error:", err);
+  }
+}
+
+function processIncomingSerialLines() {
+  const lines = readBuffer.split(/\r?\n/);
+  readBuffer = lines.pop(); // keep partial trailing line
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("CONFIG:")) {
+      try {
+        const jsonStr = trimmed.substring(7);
+        const data = JSON.parse(jsonStr);
+        if (data.deviceId) document.getElementById('cfg-device-id').value = data.deviceId;
+        if (data.customerId) document.getElementById('cfg-customer-id').value = data.customerId;
+        if (data.meterModel) document.getElementById('cfg-model').value = data.meterModel;
+        if (data.slaveId) document.getElementById('cfg-slave-id').value = data.slaveId;
+        if (data.baudRate) document.getElementById('cfg-baud').value = data.baudRate;
+        if (data.flowUnit !== undefined) document.getElementById('cfg-flow-unit').value = data.flowUnit;
+        if (data.volumeUnit !== undefined) document.getElementById('cfg-vol-unit').value = data.volumeUnit;
+        if (data.damping !== undefined) document.getElementById('cfg-damping').value = data.damping;
+        if (data.wifiSsid !== undefined) document.getElementById('cfg-wifi-ssid').value = data.wifiSsid;
+        showToast("Read live configuration from ESP32!");
+      } catch (e) {
+        console.error("Config JSON parse error", e);
+      }
+    } else if (trimmed.startsWith("OK:DEVICE_ID")) {
+      playSuccessBeep();
+      showToast("Device ID updated: " + trimmed.split(':')[2], "success");
+      document.getElementById('scan-hero').classList.add('active-scan');
+      setTimeout(() => { document.getElementById('scan-hero').classList.remove('active-scan'); }, 1500);
+    } else if (trimmed.startsWith("OK:MIN_FLOW")) {
+      playSuccessBeep();
+      const parts = trimmed.split(':');
+      const minV = parts[2];
+      document.getElementById('cfg-min-flow').value = minV;
+      showToast(`Min Flow Rate (Reg 22) Set: ${minV}`, "success");
+      document.getElementById('scan-hero').classList.add('active-scan');
+      setTimeout(() => { document.getElementById('scan-hero').classList.remove('active-scan'); }, 1500);
+    } else if (trimmed.startsWith("OK:MAX_FLOW")) {
+      playSuccessBeep();
+      const parts = trimmed.split(':');
+      const maxV = parts[2];
+      document.getElementById('cfg-max-flow').value = maxV;
+      showToast(`Max Flow Rate (Reg 23) Set: ${maxV}`, "success");
+      document.getElementById('scan-hero').classList.add('active-scan');
+      setTimeout(() => { document.getElementById('scan-hero').classList.remove('active-scan'); }, 1500);
+    } else if (trimmed.startsWith("OK:MINMAX_FLOW")) {
+      playSuccessBeep();
+      const parts = trimmed.split(':');
+      // OK:MINMAX_FLOW:REG22:<min>:REG23:<max>
+      const reg22 = parts[3];
+      const reg23 = parts[5];
+      if (reg22 !== undefined) document.getElementById('cfg-min-flow').value = reg22;
+      if (reg23 !== undefined) document.getElementById('cfg-max-flow').value = reg23;
+      showToast(`Flow Limits Updated -> Min (Reg 22): ${reg22} | Max (Reg 23): ${reg23}`, "success");
+      document.getElementById('scan-hero').classList.add('active-scan');
+      setTimeout(() => { document.getElementById('scan-hero').classList.remove('active-scan'); }, 1500);
+    } else if (trimmed.startsWith("OK:COMBINED_CONFIG")) {
+      playSuccessBeep();
+      const parts = trimmed.split(':');
+      const devId = parts[3];
+      const reg22Idx = parts.indexOf("REG22");
+      const reg23Idx = parts.indexOf("REG23");
+      const reg22 = (reg22Idx !== -1) ? parts[reg22Idx + 1] : undefined;
+      const reg23 = (reg23Idx !== -1) ? parts[reg23Idx + 1] : undefined;
+      if (devId) document.getElementById('cfg-device-id').value = devId;
+      if (reg22 !== undefined) document.getElementById('cfg-min-flow').value = reg22;
+      if (reg23 !== undefined) document.getElementById('cfg-max-flow').value = reg23;
+      showToast(`⚡ Provisioned! ID: ${devId} | Min (Reg 22): ${reg22} | Max (Reg 23): ${reg23}`, "success");
+      document.getElementById('scan-hero').classList.add('active-scan');
+      setTimeout(() => { document.getElementById('scan-hero').classList.remove('active-scan'); }, 1500);
+    } else if (trimmed.startsWith("OK:FLOW_RANGE")) {
+      playSuccessBeep();
+      const parts = trimmed.split(':');
+      const reg22 = parts[4];
+      const reg23 = parts[6];
+      if (reg22 !== undefined) document.getElementById('cfg-min-flow').value = reg22;
+      if (reg23 !== undefined) document.getElementById('cfg-max-flow').value = reg23;
+      showToast(`Registers Updated -> Reg 22: ${reg22}, Reg 23: ${reg23}`, "success");
+      document.getElementById('scan-hero').classList.add('active-scan');
+      setTimeout(() => { document.getElementById('scan-hero').classList.remove('active-scan'); }, 1500);
+    } else if (trimmed.startsWith("ERR:FLOW_RANGE_WRITE_FAILED") || trimmed.startsWith("ERR:MIN_FLOW_WRITE_FAILED") || trimmed.startsWith("ERR:MAX_FLOW_WRITE_FAILED") || trimmed.startsWith("ERR:MINMAX_FLOW_WRITE_FAILED")) {
+      showToast("Modbus write failed (Check RS485 connection)", "error");
+    } else if (trimmed.startsWith("OK:TOTALIZER_RESET_SUCCESS")) {
+      playSuccessBeep();
+      showToast("Flowmeter Totalizer Reset Successfully!", "success");
+    } else if (trimmed.startsWith("ERR:TOTALIZER_RESET_FAILED")) {
+      showToast("Totalizer Reset Failed (Check Modbus Connection)", "error");
+    } else if (trimmed.startsWith("OK:WIFI_UPDATED")) {
+      playSuccessBeep();
+      showToast("WiFi Updated! ESP32 is rebooting...", "success");
+    } else if (trimmed.startsWith("OK:WIFI_RESET_REBOOTING")) {
+      playSuccessBeep();
+      showToast("WiFi Cleared! ESP32 rebooting into Flowmeter_Setup_AP (192.168.4.1)", "success");
+    } else if (trimmed.startsWith("OK:CONFIG_UPDATED") || trimmed.startsWith("OK:CONFIG")) {
+      playSuccessBeep();
+      showToast("ESP32 Configuration Saved to Flash!", "success");
+    }
+  }
+}
+
+async function sendSerialLine(line) {
+  if (!isConnected || !port) {
+    alert("Please connect to the ESP32 first!");
+    return;
+  }
+  const encoder = new TextEncoder();
+  const writer = port.writable.getWriter();
+  await writer.write(encoder.encode(line + "\n"));
+  writer.releaseLock();
+}
+
+function requestConfig() {
+  sendSerialLine("GET:CONFIG");
+}
+
+function sendSaveAllConfig() {
+  const payload = {
+    deviceId: document.getElementById('cfg-device-id').value.trim(),
+    customerId: document.getElementById('cfg-customer-id').value.trim(),
+    meterModel: document.getElementById('cfg-model').value,
+    slaveId: parseInt(document.getElementById('cfg-slave-id').value),
+    baudRate: parseInt(document.getElementById('cfg-baud').value),
+    flowUnit: parseInt(document.getElementById('cfg-flow-unit').value),
+    volumeUnit: parseInt(document.getElementById('cfg-vol-unit').value),
+    damping: parseInt(document.getElementById('cfg-damping').value)
+  };
+  sendSerialLine("SET:CONFIG:" + JSON.stringify(payload));
+}
+
+function sendWriteMinMax() {
+  const minVal = parseInt(document.getElementById('cfg-min-flow').value, 10);
+  const maxVal = parseInt(document.getElementById('cfg-max-flow').value, 10);
+  if (isNaN(minVal) || minVal < 0 || minVal > 65535 || isNaN(maxVal) || maxVal < 0 || maxVal > 65535) {
+    alert("Please enter valid integers (0 to 65535) for Min Flow (Reg 22) and Max Flow (Reg 23).");
+    return;
+  }
+  sendSerialLine(`SET:MINMAX:${minVal}:${maxVal}`);
+}
+
+function sendWifiConfig() {
+  const ssid = document.getElementById('cfg-wifi-ssid').value.trim();
+  const pass = document.getElementById('cfg-wifi-pass').value;
+  if (!ssid) {
+    alert("Please enter a WiFi SSID.");
+    return;
+  }
+  sendSerialLine(`SET:WIFI:${ssid}|${pass}`);
+}
+
+// Barcode input handler
+barcodeInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    const val = barcodeInput.value.trim();
+    if (!val) return;
+
+    if (!isConnected) {
+      alert("ESP32 is not connected! Click 'Connect to ESP32' first.");
+      return;
+    }
+
+    // 1. Auto-detect prefixed or multi-part barcodes (MIN:..., MAX:..., 10/200, 139875032890/10/200, CFG:...)
+    const upper = val.toUpperCase();
+    if (upper.startsWith('MIN:') || upper.startsWith('SET:MIN:') ||
+        upper.startsWith('MAX:') || upper.startsWith('SET:MAX:') ||
+        upper.startsWith('SET:MINMAX:') || upper.startsWith('CFG:') ||
+        val.includes('/') || val.includes(',') || val.includes(';')) {
+      logToTerminal(`\n[SMART BARCODE DETECTED]: ${val}\n`);
+      sendSerialLine(val);
+      barcodeInput.value = "";
+      barcodeInput.focus();
+      return;
+    }
+
+    const selectedTarget = document.querySelector('input[name="scan-target"]:checked')?.value || 'max';
+
+    if (selectedTarget === 'min') {
+      const numVal = parseInt(val.replace(/\D/g, ''), 10);
+      logToTerminal(`\n[BARCODE SCAN -> MIN FLOW (REG 22)]: ${val} => ${numVal}\n`);
+      document.getElementById('cfg-min-flow').value = numVal;
+      sendSerialLine("SET:MIN:" + numVal);
+    } else if (selectedTarget === 'max') {
+      const numVal = parseInt(val.replace(/\D/g, ''), 10);
+      logToTerminal(`\n[BARCODE SCAN -> MAX FLOW (REG 23)]: ${val} => ${numVal}\n`);
+      document.getElementById('cfg-max-flow').value = numVal;
+      sendSerialLine("SET:MAX:" + numVal);
+    } else {
+      logToTerminal(`\n[BARCODE SCAN -> DEVICE ID]: ${val}\n`);
+      document.getElementById('cfg-device-id').value = val;
+      sendSerialLine("SET:DEVICE_ID:" + val);
+    }
+
+    barcodeInput.value = "";
+    barcodeInput.focus();
+  }
+});
+
+// Auto refocus on barcode box
+document.addEventListener('click', (e) => {
+  if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'SELECT' && e.target.tagName !== 'BUTTON') {
+    barcodeInput.focus();
+  }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,53 @@
+# ==========================================
+# Security & Credentials (CRITICAL - DO NOT COMMIT)
+Secrets.h
+**/Secrets.h
+*.pem
+*.crt
+*.key
+*.env
+*.env.*
+*.tfvars
+!*.tfvars.example
+
+# ==========================================
+# Terraform
+# ==========================================
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# ==========================================
+# Arduino & Embedded Build Artifacts
+# ==========================================
+build/
+*.bin
+*.hex
+*.elf
+*.o
+*.d
+*.a
+*.map
+
+# ==========================================
+# Operating System & IDE Cache
+# ==========================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# ==========================================
+# Logs
+# ==========================================
+*.log

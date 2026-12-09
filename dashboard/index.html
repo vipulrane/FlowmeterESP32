@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aura Flowmeter - Multi-Tenant Cloud Platform</title>
+  <meta name="description"
+    content="Industrial Flowmeter IoT Fleet Management, SIM Expiry Tracker & Multi-Tenant Control System" />
+
+  <!-- Google Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Outfit:wght@300;400;500;600;700;800&display=swap"
+    rel="stylesheet">
+
+  <!-- FontAwesome, Chart.js, Crypto-JS, MQTT.js -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+  <script src="https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js"></script>
+
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+  <!-- Top Navigation Bar -->
+  <header class="navbar">
+    <div class="nav-left">
+      <div class="brand-logo" id="brand-logo-container">
+        <i class="fa-solid fa-water"></i>
+      </div>
+      <div>
+        <h1 class="brand-title" id="display-company-name">AURA FLOWMETER</h1>
+        <p class="brand-subtitle">Multi-Tenant Industrial IoT Cloud Platform</p>
+      </div>
+    </div>
+
+    <!-- Active Dual Filter: Client + Assigned Telemetry -->
+    <div class="nav-center" id="device-selector-wrapper">
+      <div class="dual-selector-container">
+        <!-- Dropdown 1: Client Name with Customer ID (Eg: 1009 : Avenza Textiles Ltd) -->
+        <div class="selector-field">
+          <label for="client-select"><i class="fa-solid fa-building"></i> Client:</label>
+          <select id="client-select" class="nav-select">
+            <!-- Dynamically populated -->
+          </select>
+        </div>
+
+        <div class="selector-divider"></div>
+
+        <!-- Dropdown 2: All Telemetry assigned to Client (Eg: FLM:001) -->
+        <div class="selector-field">
+          <label for="device-select"><i class="fa-solid fa-gauge-high"></i> Telemetry:</label>
+          <select id="device-select" class="nav-select">
+            <!-- Dynamically populated -->
+          </select>
+        </div>
+
+        <!-- Super Admin & Dealer: Configured Flowmeter Model Type Display -->
+        <div class="meter-model-pill" id="meter-model-pill" title="Hardware Flowmeter Model configured for this client">
+          <i class="fa-solid fa-microchip"></i>
+          <span id="meter-model-name">Model: Aura MagFlow 500</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="nav-right">
+      <div id="device-status-badge" class="status-badge offline">
+        <span class="pulse-dot"></span>
+        <span id="device-status-text">OFFLINE / STANDBY</span>
+      </div>
+
+      <!-- Current User Badge -->
+      <div class="user-profile-badge" id="btn-user-profile" title="Click to view profile or switch role">
+        <div class="user-avatar" id="user-avatar-initials">SA</div>
+        <div class="user-meta">
+          <span class="user-name" id="user-display-name">Super Admin</span>
+          <span class="user-role-tag role-admin" id="user-role-badge">ADMIN</span>
+        </div>
+        <i class="fa-solid fa-chevron-down profile-chevron"></i>
+      </div>
+
+      <button id="btn-settings-toggle" class="btn-icon" title="AWS IoT & Cloud Gateway Settings">
+        <i class="fa-solid fa-sliders"></i>
+      </button>
+    </div>
+  </header>
+
+  <!-- Global SIM Expiry Banner (Triggered if any SIM in user's fleet is expiring soon) -->
+  <div id="sim-alert-banner" class="alert-banner hidden">
+    <div class="alert-content">
+      <i class="fa-solid fa-triangle-exclamation alert-icon"></i>
+      <span id="sim-alert-message">Alert: SIM plan for device FM-01 (Airtel) expires in 5 days!</span>
+    </div>
+    <div class="alert-actions">
+      <button class="btn btn-sm btn-recharge" id="btn-banner-recharge"><i class="fa-solid fa-bolt"></i> Log
+        Recharge</button>
+      <button class="btn-banner-close" id="btn-banner-dismiss">&times;</button>
+    </div>
+  </div>
+
+  <!-- Temporary Parameter Edit Window Notification Banner -->
+  <div id="param-timer-banner" class="timer-banner hidden">
+    <div class="timer-content">
+      <i class="fa-solid fa-clock-rotate-left"></i>
+      <span>Temporary Parameter Edit Access Active:</span>
+      <span class="timer-countdown" id="timer-countdown-display">01:59:45</span>
+    </div>
+    <span class="timer-note">Changes are actively saved to Modbus registers</span>
+  </div>
+
+  <!-- Navigation Tabs -->
+  <nav class="subnav">
+    <button class="tab-btn active" data-tab="tab-telemetry"><i class="fa-solid fa-chart-line"></i> Live
+      Telemetry</button>
+    <button class="tab-btn" data-tab="tab-fleet"><i class="fa-solid fa-sim-card"></i> Telemetry & SIM Fleet</button>
+    <button class="tab-btn" data-tab="tab-users" id="tab-nav-users"><i class="fa-solid fa-users-gear"></i> User
+      Management</button>
+    <button class="tab-btn" data-tab="tab-delegation" id="tab-nav-delegation"><i class="fa-solid fa-key"></i> Access
+      Delegation</button>
+    <button class="tab-btn" data-tab="tab-reports"><i class="fa-solid fa-file-waveform"></i> Reports</button>
+    <button class="tab-btn" data-tab="tab-branding" id="tab-nav-branding"><i class="fa-solid fa-palette"></i>
+      White-Labeling</button>
+  </nav>
+
+  <!-- Main Application Container -->
+  <main class="dashboard-container">
+
+    <!-- ========================================== -->
+    <!-- TAB 1: LIVE TELEMETRY                      -->
+    <!-- ========================================== -->
+    <section id="tab-telemetry" class="tab-content active">
+
+      <!-- Metrics Grid -->
+      <div class="metrics-grid">
+        <!-- Flow Rate Card -->
+        <div class="metric-card hero-card">
+          <div class="card-glow"></div>
+          <div class="card-header">
+            <span class="metric-label"><i class="fa-solid fa-gauge-high"></i> Flow Rate</span>
+            <span class="metric-badge" id="flow-unit-badge">L/s</span>
+          </div>
+          <div class="metric-value-container">
+            <span class="metric-value" id="val-flow-rate">0.000</span>
+          </div>
+          <div class="metric-footer">
+            <span><i class="fa-solid fa-arrow-trend-up"></i> Peak: <b id="val-flow-peak">0.000</b></span>
+            <span><i class="fa-solid fa-clock"></i> <span id="val-flow-time">Waiting...</span></span>
+          </div>
+        </div>
+
+        <!-- Totalizer Card -->
+        <div class="metric-card">
+          <div class="card-header">
+            <span class="metric-label"><i class="fa-solid fa-cubes-stacked"></i> Net Totalizer</span>
+            <span class="metric-badge" id="volume-unit-badge">0.001 L</span>
+          </div>
+          <div class="metric-value-container">
+            <span class="metric-value text-accent-cyan" id="val-totalizer">306.603</span>
+          </div>
+          <div class="metric-footer">
+            <span><i class="fa-solid fa-database"></i> Modbus Reg 90</span>
+            <span>Cumulative Volume</span>
+          </div>
+        </div>
+
+        <!-- Velocity Card -->
+        <div class="metric-card">
+          <div class="card-header">
+            <span class="metric-label"><i class="fa-solid fa-wind"></i> Fluid Velocity</span>
+            <span class="metric-badge">m/s</span>
+          </div>
+          <div class="metric-value-container">
+            <span class="metric-value text-accent-emerald" id="val-velocity">0.000</span>
+          </div>
+          <div class="metric-footer">
+            <span><i class="fa-solid fa-tachograph-digital"></i> Modbus Reg 100</span>
+            <span>Pipe Flow Speed</span>
+          </div>
+        </div>
+
+        <!-- Flow Limits Card (Modbus Reg 22 & 23) -->
+        <div class="metric-card">
+          <div class="card-header">
+            <span class="metric-label"><i class="fa-solid fa-barcode"></i> Flow Limits</span>
+            <span class="metric-badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8;">Reg 22 &amp; 23</span>
+          </div>
+          <div class="metric-value-container" style="gap: 10px; align-items: baseline;">
+            <span class="metric-value" style="color: #38bdf8; font-size: 26px;" id="val-flow-range">0 – 0</span>
+          </div>
+          <div class="metric-footer">
+            <span>Min (22): <b id="val-reg22" style="color:#38bdf8;">0</b></span>
+            <span>Max (23): <b id="val-reg23" style="color:#10b981;">0</b></span>
+          </div>
+        </div>
+
+        <!-- SIM Card Status Card -->
+        <div class="metric-card sim-card">
+          <div class="card-header">
+            <span class="metric-label"><i class="fa-solid fa-tower-cell"></i> Cellular SIM Status</span>
+            <span class="metric-badge badge-carrier" id="val-sim-operator">AirTel</span>
+          </div>
+          <div class="sim-metric-body">
+            <div class="sim-row">
+              <span>Mobile No:</span>
+              <strong id="val-sim-phone">+91 98765 43210</strong>
+            </div>
+            <div class="sim-row">
+              <span>Plan Validity:</span>
+              <strong id="val-sim-expiry-date">28-Nov-2026</strong>
+            </div>
+            <div class="sim-expiry-badge" id="val-sim-status-badge">
+              <i class="fa-solid fa-calendar-check"></i> <span id="val-sim-days-left">45 Days Left</span>
+            </div>
+          </div>
+          <div class="metric-footer">
+            <span>RSSI: <b id="val-sim-rssi">14 (Good)</b></span>
+            <span>IP: <b id="val-sim-ip">100.118.163.87</b></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Section: Live Graph + Remote Controls -->
+      <div class="main-grid">
+        <!-- Live Graph Section -->
+        <div class="panel chart-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title"><i class="fa-solid fa-chart-area"></i> Real-Time Telemetry Stream</h2>
+              <p class="panel-subtitle">Streaming Modbus registers via AWS IoT Core</p>
+            </div>
+            <div class="chart-controls">
+              <button id="btn-export-telemetry" class="btn btn-sm btn-outline"><i class="fa-solid fa-file-export"></i>
+                Export CSV</button>
+              <button id="btn-clear-chart" class="btn btn-sm btn-outline"><i class="fa-solid fa-trash-can"></i>
+                Clear</button>
+            </div>
+          </div>
+          <div class="chart-wrapper">
+            <canvas id="flowChart"></canvas>
+          </div>
+        </div>
+
+        <!-- Flowmeter Modbus Configuration Panel -->
+        <div class="panel control-panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title"><i class="fa-solid fa-sliders"></i> Flowmeter Registers</h2>
+              <p class="panel-subtitle" id="meter-hardware-subtitle">Hardware: Aura MagFlow 500 (Modbus RTU)</p>
+            </div>
+            <span id="param-lock-badge" class="badge-lock unlocked">
+              <i class="fa-solid fa-lock-open"></i> UNLOCKED
+            </span>
+          </div>
+
+          <!-- View Only Banner for End Users -->
+          <div id="param-viewonly-banner" class="param-viewonly-banner hidden">
+            <i class="fa-solid fa-eye"></i>
+            <span><strong>View-Only Mode:</strong> Units and damping are locked. Only Super Admin and Dealers can modify parameters.</span>
+          </div>
+
+          <form id="form-device-config" class="config-form">
+            <!-- 1st Dropdown: Unit Description / Category -->
+            <div class="form-group">
+              <label for="select-unit-category">
+                <i class="fa-solid fa-list-check"></i> 1st: Unit Description / Category
+              </label>
+              <select id="select-unit-category" class="form-control">
+                <!-- Dynamically populated based on configured flowmeter model -->
+              </select>
+            </div>
+
+            <!-- 2nd Dropdown: Unit Value & Register Code -->
+            <div class="form-group">
+              <label for="select-flow-unit">
+                <i class="fa-solid fa-scale-balanced"></i> 2nd: Unit Value (Reg 24 Code)
+              </label>
+              <select id="select-flow-unit" class="form-control">
+                <!-- Dynamically populated based on category selection -->
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="select-volume-unit">
+                <i class="fa-solid fa-jar"></i> Totalizer Volume Unit (Reg 25)
+              </label>
+              <select id="select-volume-unit" class="form-control">
+                <option value="0">0: 0.001 L</option>
+                <option value="1">1: 0.01 L</option>
+                <option value="2">2: 0.1 L</option>
+                <option value="3">3: 1 L</option>
+                <option value="4">4: 0.001 m³</option>
+                <option value="5">5: 0.01 m³</option>
+                <option value="6">6: 0.1 m³</option>
+                <option value="7" selected>7: 1 m³</option>
+                <option value="8">8: 1 kg</option>
+                <option value="9">9: 1 t</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <div class="label-with-value">
+                <label for="input-damping"><i class="fa-solid fa-wave-square"></i> Damping Filter (Reg 26)</label>
+                <span id="damping-display" class="slider-badge">0 s</span>
+              </div>
+              <input type="range" id="input-damping" min="0" max="100" value="0" class="slider">
+              <span class="help-text">Filters hydraulic turbulence noise (0–100 seconds)</span>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div class="form-group">
+                <label for="input-min-flow">
+                  <i class="fa-solid fa-arrow-down-short-wide"></i> Min Flow (Reg 22)
+                </label>
+                <input type="number" id="input-min-flow" min="0" max="65535" value="0" class="form-control" placeholder="e.g. 10">
+              </div>
+              <div class="form-group">
+                <label for="input-max-flow">
+                  <i class="fa-solid fa-arrow-up-wide-short"></i> Max Flow (Reg 23)
+                </label>
+                <input type="number" id="input-max-flow" min="0" max="65535" value="0" class="form-control" placeholder="e.g. 200">
+              </div>
+            </div>
+
+            <button type="submit" id="btn-save-params" class="btn btn-primary btn-block">
+              <i class="fa-solid fa-floppy-disk"></i> Write to Flowmeter (FC16)
+            </button>
+
+            <div id="status-feedback" class="status-feedback hidden">
+              <i class="fa-solid fa-circle-notch fa-spin"></i>
+              <span id="feedback-text">Saving to Modbus...</span>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 2: TELEMETRY & SIM CARD FLEET          -->
+    <!-- ========================================== -->
+    <section id="tab-fleet" class="tab-content">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title"><i class="fa-solid fa-sim-card"></i> Telemetry & Mobile Card Expiry Fleet</h2>
+            <p class="panel-subtitle">Monitor cellular SIM validity, operator data plans, and assign meters</p>
+          </div>
+          <div class="panel-actions">
+            <button class="btn btn-sm btn-primary" id="btn-add-telemetry-modal"><i class="fa-solid fa-plus"></i> Add
+              Telemetry Unit</button>
+          </div>
+        </div>
+
+        <!-- Fleet Search & Filter Bar -->
+        <div class="fleet-filter-bar">
+          <div class="filter-search-box">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input type="text" id="filter-fleet-search" class="form-control" placeholder="Search by Device ID, Client, SIM Number, Dealer...">
+          </div>
+          <div class="filter-group-controls">
+            <select id="filter-fleet-dealer" class="form-control filter-select">
+              <option value="">All Dealers</option>
+            </select>
+            <select id="filter-fleet-status" class="form-control filter-select">
+              <option value="">All Plan Statuses</option>
+              <option value="active">Active Plan (> 7 days)</option>
+              <option value="expiring">Expiring Soon (≤ 7 days)</option>
+              <option value="expired">Expired</option>
+            </select>
+            <button id="btn-clear-fleet-filters" class="btn btn-sm btn-outline">
+              <i class="fa-solid fa-rotate-left"></i> Reset
+            </button>
+          </div>
+        </div>
+
+        <div class="table-responsive">
+          <table class="data-table" id="table-fleet">
+            <thead>
+              <tr>
+                <th>Device ID</th>
+                <th>Assigned Client / Mill</th>
+                <th>Managing Dealer</th>
+                <th>SIM Mobile No.</th>
+                <th>Operator</th>
+                <th>Plan Expiry</th>
+                <th>Status / Days Left</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="fleet-table-body">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 3: USER & DEALER MANAGEMENT            -->
+    <!-- ========================================== -->
+    <section id="tab-users" class="tab-content">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title"><i class="fa-solid fa-users-gear"></i> Hierarchical User Management</h2>
+            <p class="panel-subtitle">Super Admin ➔ Dealers ➔ End Users (Max 5 users per client)</p>
+          </div>
+          <div class="panel-actions">
+            <!-- View Mode Switcher: Tree vs Table -->
+            <div class="view-toggle-wrapper">
+              <button class="btn btn-sm btn-toggle active" id="btn-toggle-tree" title="Hierarchical Tree View">
+                <i class="fa-solid fa-sitemap"></i> Tree View
+              </button>
+              <button class="btn btn-sm btn-toggle" id="btn-toggle-table" title="Flat Table View">
+                <i class="fa-solid fa-table-list"></i> Table View
+              </button>
+            </div>
+
+            <button class="btn btn-sm btn-outline" id="btn-add-dealer-modal"><i class="fa-solid fa-building"></i> Add
+              Dealer</button>
+            <button class="btn btn-sm btn-primary" id="btn-add-user-modal"><i class="fa-solid fa-user-plus"></i> Add
+              User</button>
+          </div>
+        </div>
+
+        <!-- Quota indicator for Dealers -->
+        <div id="dealer-quota-box" class="quota-box hidden">
+          <i class="fa-solid fa-user-shield"></i>
+          <span>Dealer Client User Quota: <strong id="quota-used">3</strong> / <strong>5</strong> users created</span>
+        </div>
+
+        <!-- 1. HIERARCHICAL TREE VIEW -->
+        <div id="users-hierarchy-view" class="hierarchy-view-container">
+          <!-- Dynamically populated with Super Admin -> Dealers -> Factory Clients & Users -->
+        </div>
+
+        <!-- 2. FLAT TABLE VIEW -->
+        <div id="users-table-view" class="table-responsive hidden">
+          <table class="data-table" id="table-users">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>Company / Mill</th>
+                <th>Parent Dealer</th>
+                <th>Permissions</th>
+                <th>Assigned Meters</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="users-table-body">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 4: TIME-BOUNDED ACCESS DELEGATION       -->
+    <!-- ========================================== -->
+    <section id="tab-delegation" class="tab-content">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title"><i class="fa-solid fa-clock-rotate-left"></i> Time-Limited Parameter Access
+              Delegation</h2>
+            <p class="panel-subtitle">Temporarily grant End Users or Dealers permission to calibrate and modify Modbus
+              registers</p>
+          </div>
+        </div>
+
+        <div class="delegation-grid">
+          <div class="delegation-form-card">
+            <h3><i class="fa-solid fa-shield-halved"></i> Grant Temporary Edit Window</h3>
+            <p>Select a user and specify how long they can calibrate parameters before auto-locking:</p>
+
+            <form id="form-grant-delegation">
+              <div class="form-group">
+                <label for="delegation-user-select">Target User:</label>
+                <select id="delegation-user-select" class="form-control" required>
+                  <!-- Populated dynamically -->
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="delegation-duration">Select Allowed Duration:</label>
+                <select id="delegation-duration" class="form-control" required>
+                  <option value="1">1 Hour</option>
+                  <option value="2" selected>2 Hours (Standard)</option>
+                  <option value="8">8 Hours (Full Shift)</option>
+                  <option value="24">24 Hours (Full Day)</option>
+                  <option value="168">7 Days (Maintenance Week)</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label for="delegation-reason">Reason / Work Order Ref:</label>
+                <input type="text" id="delegation-reason" class="form-control"
+                  placeholder="e.g., Annual Calibration / Pipe Maintenance" required>
+              </div>
+
+              <button type="submit" class="btn btn-primary btn-block"><i class="fa-solid fa-key"></i> Grant Access
+                Window</button>
+            </form>
+          </div>
+
+          <div class="delegation-active-card">
+            <h3><i class="fa-solid fa-list-check"></i> Active Permission Grants</h3>
+            <div class="active-grants-list" id="active-grants-container">
+              <!-- Dynamically populated -->
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 5: REPORTS & AUDIT LOGS                -->
+    <!-- ========================================== -->
+    <section id="tab-reports" class="tab-content">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title"><i class="fa-solid fa-file-invoice"></i> Operational Telemetry & Consumption Reports
+            </h2>
+            <p class="panel-subtitle">Export auditable historical flow consumption logs for billing and analytics</p>
+          </div>
+          <div class="panel-actions">
+            <button class="btn btn-sm btn-outline" id="btn-print-report"><i class="fa-solid fa-print"></i> Print /
+              PDF</button>
+            <button class="btn btn-sm btn-primary" id="btn-download-csv-report"><i class="fa-solid fa-file-csv"></i>
+              Download CSV</button>
+          </div>
+        </div>
+
+        <div class="reports-filter-bar">
+          <div class="filter-item">
+            <label>Device:</label>
+            <select id="report-device-select" class="form-control form-control-sm">
+              <!-- Dynamically populated -->
+            </select>
+          </div>
+          <div class="filter-item">
+            <label>Period:</label>
+            <select id="report-period-select" class="form-control form-control-sm">
+              <option value="today">Today</option>
+              <option value="yesterday">Yesterday</option>
+              <option value="7days" selected>Last 7 Days</option>
+              <option value="30days">Last 30 Days</option>
+              <option value="custom">Custom Range</option>
+            </select>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btn-generate-report"><i class="fa-solid fa-rotate"></i>
+            Refresh</button>
+        </div>
+
+        <!-- Report KPI Summary Cards -->
+        <div class="report-kpi-grid">
+          <div class="report-kpi">
+            <span class="kpi-label">Total Water Volume</span>
+            <span class="kpi-val" id="report-kpi-volume">4,820.5 m³</span>
+          </div>
+          <div class="report-kpi">
+            <span class="kpi-label">Peak Flow Rate</span>
+            <span class="kpi-val" id="report-kpi-peak">48.2 L/s</span>
+          </div>
+          <div class="report-kpi">
+            <span class="kpi-label">Average Operating Velocity</span>
+            <span class="kpi-val" id="report-kpi-vel">1.42 m/s</span>
+          </div>
+          <div class="report-kpi">
+            <span class="kpi-label">Telemetry Uptime</span>
+            <span class="kpi-val text-accent-emerald" id="report-kpi-uptime">99.8%</span>
+          </div>
+        </div>
+
+        <!-- Report Table -->
+        <div class="table-responsive">
+          <table class="data-table" id="table-reports">
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Device ID</th>
+                <th>Flow Rate</th>
+                <th>Totalizer Volume</th>
+                <th>Velocity</th>
+                <th>Network</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="report-table-body">
+              <!-- Dynamically populated -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================================== -->
+    <!-- TAB 6: WHITE-LABEL BRANDING                -->
+    <!-- ========================================== -->
+    <section id="tab-branding" class="tab-content">
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title"><i class="fa-solid fa-palette"></i> White-Labeling & Company Branding</h2>
+            <p class="panel-subtitle">Customize system title, company logo, and brand accents across all tenant views
+            </p>
+          </div>
+        </div>
+
+        <form id="form-branding" class="branding-form">
+          <div class="form-group">
+            <label for="input-company-name">Company / Organization Name:</label>
+            <input type="text" id="input-company-name" class="form-control" value="AURA FLOWMETER">
+          </div>
+
+          <div class="form-group">
+            <label>Brand Icon / Logo:</label>
+            <div class="logo-selector-grid">
+              <label class="logo-option selected">
+                <input type="radio" name="brand-icon" value="fa-water" checked>
+                <i class="fa-solid fa-water"></i>
+                <span>Water Wave</span>
+              </label>
+              <label class="logo-option">
+                <input type="radio" name="brand-icon" value="fa-industry">
+                <i class="fa-solid fa-industry"></i>
+                <span>Industrial Plant</span>
+              </label>
+              <label class="logo-option">
+                <input type="radio" name="brand-icon" value="fa-oil-well">
+                <i class="fa-solid fa-oil-well"></i>
+                <span>Flow Process</span>
+              </label>
+              <label class="logo-option">
+                <input type="radio" name="brand-icon" value="fa-faucet-drip">
+                <i class="fa-solid fa-faucet-drip"></i>
+                <span>Municipal Utility</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="input-theme-accent">Primary Brand Accent Color:</label>
+            <div class="color-picker-row">
+              <input type="color" id="input-theme-accent" value="#00f2fe" class="color-picker">
+              <span class="color-hex" id="color-hex-display">#00f2fe</span>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="input-footer-text">Default Footer Attribution Tag:</label>
+            <input type="text" id="input-footer-text" class="form-control" value="Designed & Developed by XXXX Company">
+            <span class="help-text">Visible on the bottom of all platform views</span>
+          </div>
+
+          <button type="submit" class="btn btn-primary"><i class="fa-solid fa-check"></i> Save Brand
+            Customization</button>
+        </form>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ========================================== -->
+  <!-- MODAL: USER PROFILE & ROLE SWITCHER        -->
+  <!-- ========================================== -->
+  <div id="modal-profile" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fa-solid fa-user-circle"></i> User Session & Role Switcher</h3>
+        <button class="btn-close" id="btn-profile-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="profile-current-info">
+          <p>Logged in as: <strong id="modal-user-email">admin@aura-flow.com</strong></p>
+          <p>Current Role: <span class="user-role-tag role-admin" id="modal-user-role-badge">SUPER ADMIN</span></p>
+        </div>
+
+        <h4 style="margin: 15px 0 8px; font-size: 13px; color: #94a3b8;">Switch Role (Instant Demo Preview):</h4>
+        <div class="role-switch-grid">
+          <button class="btn btn-role-switch" data-role="admin">
+            <i class="fa-solid fa-crown text-accent-amber"></i>
+            <div>
+              <strong>Super Admin</strong>
+              <small>Full fleet control, dealers, branding</small>
+            </div>
+          </button>
+          <button class="btn btn-role-switch" data-role="dealer">
+            <i class="fa-solid fa-building text-accent-cyan"></i>
+            <div>
+              <strong>Apex Dealer</strong>
+              <small>Client user management, access delegation</small>
+            </div>
+          </button>
+          <button class="btn btn-role-switch" data-role="user">
+            <i class="fa-solid fa-user text-accent-emerald"></i>
+            <div>
+              <strong>Avenza Mill User</strong>
+              <small>Read-only monitoring, unit conversion</small>
+            </div>
+          </button>
+        </div>
+
+        <hr class="modal-divider">
+
+        <h4 style="margin: 15px 0 8px; font-size: 13px; color: #94a3b8;">Account Credentials:</h4>
+        <form id="form-reset-password">
+          <div class="form-group">
+            <label for="reset-email">Update Email:</label>
+            <input type="email" id="reset-email" class="form-control" value="admin@aura-flow.com">
+          </div>
+          <div class="form-group">
+            <label for="reset-password">New Password:</label>
+            <input type="password" id="reset-password" class="form-control" placeholder="Enter new password">
+          </div>
+          <button type="submit" class="btn btn-sm btn-outline"><i class="fa-solid fa-key"></i> Update
+            Credentials</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- MODAL: LOG SIM RECHARGE                    -->
+  <!-- ========================================== -->
+  <div id="modal-recharge" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fa-solid fa-bolt"></i> Log SIM Card Recharge</h3>
+        <button class="btn-close" id="btn-recharge-close">&times;</button>
+      </div>
+      <form id="form-recharge">
+        <div class="modal-body">
+          <p>Extend cellular data validity for device: <strong id="recharge-device-id">FM-01</strong></p>
+          <div class="form-group">
+            <label for="recharge-days">Recharge Plan Extension:</label>
+            <select id="recharge-days" class="form-control">
+              <option value="28">28 Days (Monthly Pack)</option>
+              <option value="84" selected>84 Days (Quarterly Pack)</option>
+              <option value="365">365 Days (Annual IoT SIM Plan)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="recharge-ref">Transaction / Reference ID:</label>
+            <input type="text" id="recharge-ref" class="form-control" placeholder="e.g., AIRTEL-TXN-89412">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary"><i class="fa-solid fa-check"></i> Apply Recharge</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- MODAL: REASSIGN TELEMETRY METER             -->
+  <!-- ========================================== -->
+  <div id="modal-reassign" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fa-solid fa-arrow-right-arrow-left"></i> Reassign Telemetry Flowmeter</h3>
+        <button class="btn-close" id="btn-reassign-close">&times;</button>
+      </div>
+      <form id="form-reassign">
+        <div class="modal-body">
+          <p>Reassign Device: <strong id="reassign-device-id">FM-01</strong></p>
+          <div class="form-group">
+            <label for="reassign-dealer">Assign to Dealer:</label>
+            <select id="reassign-dealer" class="form-control">
+              <!-- Populated dynamically -->
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="reassign-user">Assign to Client / User:</label>
+            <select id="reassign-user" class="form-control">
+              <!-- Populated dynamically -->
+            </select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary"><i class="fa-solid fa-check"></i> Confirm Reassignment</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- MODAL: ADD NEW USER                        -->
+  <!-- ========================================== -->
+  <div id="modal-add-user" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fa-solid fa-user-plus"></i> Add New Client User</h3>
+        <button class="btn-close" id="btn-add-user-close">&times;</button>
+      </div>
+      <form id="form-add-user">
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="newuser-name">Full Name:</label>
+            <input type="text" id="newuser-name" class="form-control" placeholder="e.g. Ramesh Kumar" required>
+          </div>
+          <div class="form-group">
+            <label for="newuser-email">Email Address:</label>
+            <input type="email" id="newuser-email" class="form-control" placeholder="user@company.com" required>
+          </div>
+          <div class="form-group">
+            <label for="newuser-company">Company / Factory Name:</label>
+            <input type="text" id="newuser-company" class="form-control" placeholder="e.g. Avenza Textiles Ltd"
+              required>
+          </div>
+          <div class="form-group">
+            <label for="newuser-level">Access Level:</label>
+            <select id="newuser-level" class="form-control">
+              <option value="view">View Only (Standard Operator)</option>
+              <option value="edit">Edit Allowed (Supervisor)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="newuser-device">Assign Initial Flowmeter:</label>
+            <select id="newuser-device" class="form-control">
+              <!-- Populated dynamically -->
+            </select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary"><i class="fa-solid fa-plus"></i> Create User</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- MODAL: ADD NEW DEALER                      -->
+  <!-- ========================================== -->
+  <div id="modal-add-dealer" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fa-solid fa-building"></i> Register New Dealer</h3>
+        <button class="btn-close" id="btn-add-dealer-close">&times;</button>
+      </div>
+      <form id="form-add-dealer">
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="newdealer-name">Dealer Name:</label>
+            <input type="text" id="newdealer-name" class="form-control" placeholder="e.g. Apex Industrial Systems"
+              required>
+          </div>
+          <div class="form-group">
+            <label for="newdealer-email">Dealer Admin Email:</label>
+            <input type="email" id="newdealer-email" class="form-control" placeholder="contact@apex-ind.com" required>
+          </div>
+          <div class="form-group">
+            <label for="newdealer-region">Territory / Region:</label>
+            <input type="text" id="newdealer-region" class="form-control" placeholder="e.g. Gujarat / Maharashtra"
+              required>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary"><i class="fa-solid fa-check"></i> Register Dealer</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- MODAL: ADD NEW TELEMETRY UNIT              -->
+  <!-- ========================================== -->
+  <div id="modal-add-telemetry" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fa-solid fa-microchip"></i> Register New Flowmeter Telemetry</h3>
+        <button class="btn-close" id="btn-add-telemetry-close">&times;</button>
+      </div>
+      <form id="form-add-telemetry">
+        <div class="modal-body">
+          <div class="form-group">
+            <label for="newtel-id">Device ID / Serial Number:</label>
+            <input type="text" id="newtel-id" class="form-control" placeholder="e.g. FM-03" required>
+          </div>
+          <div class="form-group">
+            <label for="newtel-sim">SIM Mobile Number:</label>
+            <input type="text" id="newtel-sim" class="form-control" placeholder="+91 98123 45678" required>
+          </div>
+          <div class="form-group">
+            <label for="newtel-operator">Cellular Operator:</label>
+            <select id="newtel-operator" class="form-control">
+              <option value="AirTel" selected>AirTel (2G GPRS)</option>
+              <option value="Vodafone-Idea">Vodafone-Idea (Vi)</option>
+              <option value="BSNL">BSNL</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="newtel-expiry">SIM Plan Expiry Date:</label>
+            <input type="date" id="newtel-expiry" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label for="newtel-dealer">Assign to Dealer:</label>
+            <select id="newtel-dealer" class="form-control">
+              <!-- Populated dynamically -->
+            </select>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="submit" class="btn btn-primary"><i class="fa-solid fa-plus"></i> Add Telemetry Unit</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- MODAL: CLOUD INFRASTRUCTURE STATUS         -->
+  <!-- ========================================== -->
+  <div id="modal-settings" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fa-solid fa-cloud"></i> Cloud Infrastructure Status</h3>
+        <button class="btn-close" id="btn-modal-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          Automated browser-to-cloud telemetry gateway powered by AWS IoT Core & Cognito.
+        </p>
+        <div class="form-group">
+          <label>AWS IoT Core Endpoint:</label>
+          <input type="text" class="form-control" value="YOUR_AWS_IOT_ENDPOINT-ats.iot.ap-south-1.amazonaws.com" readonly>
+        </div>
+        <div class="form-group">
+          <label>AWS Region:</label>
+          <input type="text" class="form-control" value="ap-south-1 (Mumbai)" readonly>
+        </div>
+        <div class="form-group">
+          <label>Authentication Engine:</label>
+          <input type="text" class="form-control" value="AWS Cognito Federated Identities (Zero-Key Token)" readonly>
+        </div>
+        <div class="note-box" style="border-left-color: #10b981; background: rgba(16, 185, 129, 0.08);">
+          <i class="fa-solid fa-shield-check" style="color: #10b981;"></i>
+          <span><strong>Zero-Key Automated Security:</strong> Connections are authenticated securely via Cognito Identity Pool with temporary rotating tokens. No manual keys required!</span>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" id="btn-settings-close-footer"><i class="fa-solid fa-check"></i> Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================== -->
+  <!-- DEFAULT PUBLIC FOOTER                      -->
+  <!-- ========================================== -->
+  <footer class="app-footer">
+    <div class="footer-container">
+      <div class="footer-left">
+        <i class="fa-solid fa-shield-halved footer-shield-icon"></i>
+        <span id="footer-designed-by">Designed & Developed by <strong id="footer-company-name">XXXX Company</strong></span>
+      </div>
+      <div class="footer-right">
+        <span class="footer-status-pill offline" id="footer-status-pill"><span class="pulse-dot"></span> <span id="footer-status-text">Offline / Standby</span></span>
+        <span class="footer-copyright">Aura IoT Industrial Telemetry Platform • v2.4</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+
+</html>
