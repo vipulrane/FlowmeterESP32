@@ -9,10 +9,10 @@
 // ========================================================
 window.AWS_CONFIG = {
   region: "ap-south-1",
-  endpoint: "YOUR_AWS_IOT_ENDPOINT-ats.iot.ap-south-1.amazonaws.com",
-  userPoolId: "YOUR_COGNITO_USER_POOL_ID",
-  clientId: "YOUR_COGNITO_CLIENT_ID",
-  identityPoolId: "YOUR_COGNITO_IDENTITY_POOL_ID",
+  endpoint: "a3g96us3gpnxz1-ats.iot.ap-south-1.amazonaws.com",
+  userPoolId: "ap-south-1_45xWte45D",
+  clientId: "isoogta28933a3jgjbbp41vig",
+  identityPoolId: "ap-south-1:3a864f57-d5c7-4a5b-8c9f-84a80a81bb17",
   telemetryTable: "flowmeter-cloud-telemetry-prod",
   devicesTable: "flowmeter-cloud-devices-prod",
   dealersTable: "flowmeter-cloud-dealers-prod"
