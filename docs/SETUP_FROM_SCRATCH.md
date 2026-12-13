@@ -16,12 +16,18 @@ This guide is for a new Terraform state. If Terraform has already been applied i
 
 Terraform creates the Cognito pools and groups, IAM roles and policies, five DynamoDB tables, and an IoT rule that routes telemetry to DynamoDB.
 
-You must set up the following separately:
+The manual resources and values have these names in the single-device example:
 
-- AWS account sign-in and local AWS CLI authentication.
-- The ESP32 Thing, its certificate/private key, and a restricted device policy.
-- Local firmware credentials in `Secrets.h`, firmware upload, and Wi-Fi provisioning.
-- Optional Amplify hosting. Amplify is not managed by this Terraform configuration.
+| Item not created by Terraform | What to create/use |
+| --- | --- |
+| First AWS IoT Thing | `ESP32_Flowmeter` |
+| Device IoT policy | `FlowmeterESP32TestPolicy` |
+| Device certificate and private key | Auto-generate one certificate per ESP32; download its private key at creation |
+| Local firmware credentials | `firmware\FlowmeterESP32\Secrets.h` |
+| Amplify app | Optional; create separately in the Amplify Console |
+| Cognito users | Not created by Terraform. The current dashboard does not yet use real Cognito sign-in, so creating users alone will not make its demo login secure. |
+
+AWS account sign-in/CLI authentication, the ESP32's Wi-Fi credentials, firmware upload, and physical hardware setup are also outside Terraform.
 
 The Cognito user pool and groups do not create user accounts. The current dashboard login/role screen is a demo, not real Cognito authentication.
 
@@ -201,8 +207,9 @@ Do not use `AWSIoTFullAccess` for the device.
 2. Name the Thing `ESP32_Flowmeter`. The firmware's `THINGNAME` and MQTT client ID must match this name.
 3. Generate a new certificate. Download the **device certificate** (`.pem.crt`) and **private key** (`.pem.key`) before leaving the download screen. The private key is shown only once. The public key is optional.
 4. Download **Amazon Root CA 1 (RSA 2048)** as well; do not substitute the ECC Root CA 3 for this firmware configuration.
-5. Activate the certificate. Attach `FlowmeterESP32TestPolicy` to the certificate and attach the certificate to the `ESP32_Flowmeter` Thing.
-6. In the Thing's **Certificates** tab, confirm the certificate is listed and active. On the certificate details page, confirm the Thing and policy are both attached.
+5. Continue and finish the Thing wizard. If the certificate is not attached automatically, open **All devices → Things → ESP32_Flowmeter → Certificates → Actions → Attach certificate**, select it, and confirm.
+6. Open **Security → Certificates**, select the new certificate, and activate it if needed. On its **Policies** tab, choose **Attach policy** and select `FlowmeterESP32TestPolicy`.
+7. Verify the Thing's **Certificates** tab lists the active certificate and the certificate details show both the Thing and policy attached.
 
 For another ESP32, create a separate Thing and certificate, and use a unique Thing/client name. The sample policy above is only for `ESP32_Flowmeter`.
 

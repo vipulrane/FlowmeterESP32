@@ -54,6 +54,14 @@ FlowmeterESP32_V2/
 │   ├── style.css                       # Dark cyber-industrial theme & print styles
 │   └── app.js                          # 3-Tier RBAC, live SigV4 MQTT over WSS, SIM alerts, parameter delegation
 │
+├── AggavantDashboard/                  # Separate reference-based operations dashboard preview
+│   ├── index.html                      # Monitoring, analytics, reports, and admin views
+│   ├── style.css                       # Responsive light-theme interface
+│   ├── app.js                          # Dashboard rendering and interactions
+│   ├── data.js                         # Separate sample devices, users, and chart data
+│   └── assets/
+│       └── aggavant-logo.jpeg          # Aggavant company logo
+│
 ├── tools/                              # Factory & Field Commissioning Utilities
 │   ├── Factory_Configurator.html       # Web Serial bench configurator for handheld USB barcode scanners
 │   └── Barcode_Generator.html          # Printable Code128 barcode label sheet generator
@@ -148,3 +156,12 @@ cd dashboard
 python -m http.server 8080
 ```
 Open `http://localhost:8080` in Chrome, Edge, or Firefox.
+
+### Preview the Aggavant Operations Dashboard
+
+The reference-based dashboard is kept separate from the existing cloud dashboard and currently uses sample data. Its company selector switches between isolated ABC Manufacturing and XYZ Industries demo views; dashboard lists and CSV exports are scoped to the selected company. To preview it locally:
+```bash
+cd AggavantDashboard
+python -m http.server 8081
+```
+Open `http://localhost:8081` in your browser. This client-side preview is not connected to AWS or live flowmeter telemetry; production access control must also be enforced by the backend.
