@@ -9,7 +9,7 @@ This is a new Terraform root. It does not import, rename, or modify resources ma
 - Java 17 Lambda API for tenant-scoped device listing, recent readings, and recent alarm/history queries
 - Separate device registry, membership, summary, and alarm DynamoDB tables
 - AWS IoT Basic Ingest rules for minute summaries and immediate alarms
-- Buffered Firehose delivery to a private, versioned S3 summary archive with a 10-year lifecycle
+- Buffered Firehose delivery to a private, versioned S3 summary archive with a 10-year lifecycle. Dynamic partitioning requires a 64 MiB minimum buffer; the configured 15-minute interval controls low-volume delivery latency.
 - Private S3 dashboard origin and CloudFront distribution
 
 The existing production resources are deliberately not referenced. Do not initialize this root against the old local state.

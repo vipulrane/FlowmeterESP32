@@ -58,7 +58,7 @@ resource "aws_kinesis_firehose_delivery_stream" "summaries" {
     bucket_arn          = aws_s3_bucket.archive.arn
     prefix              = "summaries/deviceId=!{partitionKeyFromQuery:deviceId}/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/"
     error_output_prefix = "failed/!{firehose:error-output-type}/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/"
-    buffering_size      = 5
+    buffering_size      = 64
     buffering_interval  = 900
     compression_format  = "GZIP"
 
