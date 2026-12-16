@@ -1,0 +1,9 @@
+aws_account_id       = "123456789012"
+aws_region           = "ap-south-1"
+project_name         = "aggavant-flowmeter"
+environment          = "dev"
+cognito_domain_prefix = "replace-with-a-globally-unique-prefix"
+
+dashboard_origins = ["http://localhost:8081"]
+cognito_callback_urls = ["http://localhost:8081/"]
+cognito_logout_urls = ["http://localhost:8081/"]

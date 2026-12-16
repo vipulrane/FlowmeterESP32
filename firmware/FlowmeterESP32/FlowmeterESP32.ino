@@ -10,7 +10,7 @@
  *    priority STA Wi-Fi connection with active WAN reachability probing.
  *  - Automatically fails over to a SIM800L GSM/GPRS cellular modem when Wi-Fi is offline
  *    or lacks upstream internet, and returns to Wi-Fi once recovered.
- *  - Publishes 1 Hz telemetry and receives remote configuration updates via AWS IoT Core TLS MQTT.
+ *  - Publishes one-minute telemetry summaries and receives per-device configuration updates via AWS IoT Core.
  */
 #include "ModbusManager.h"
 #include "WifiManager.h"
@@ -21,6 +21,107 @@
 #include "DeviceConfig.h"
 #include "SerialCommandManager.h"
 #include <WiFi.h>
+#include <float.h>
+#include <time.h>
+
+namespace
+{
+struct SummaryAccumulator
+{
+    bool initialized = false;
+    float flowSum = 0.0f;
+    float velocitySum = 0.0f;
+    float minimumFlow = FLT_MAX;
+    float maximumFlow = -FLT_MAX;
+    float startingTotalizer = 0.0f;
+    uint32_t sampleCount = 0;
+    uint32_t alarmCount = 0;
+    uint16_t lastEpdAlarm = 0;
+    uint16_t lastExcitationAlarm = 0;
+    uint64_t periodStartMs = 0;
+    uint64_t pendingEventTimeMs = 0;
+    uint32_t pendingSequence = 0;
+};
+
+SummaryAccumulator summary;
+uint32_t nextTelemetrySequence = 1;
+uint16_t lastPublishedAlarmCode = 0;
+
+uint16_t currentAlarmCode()
+{
+    return static_cast<uint16_t>((flowData.epdAlarm ? 1 : 0) | (flowData.excitationAlarm ? 2 : 0));
+}
+
+void accumulateReading(uint64_t sampleTimeMs)
+{
+    if (!summary.initialized)
+    {
+        summary.initialized = true;
+        summary.minimumFlow = flowData.flowRate;
+        summary.maximumFlow = flowData.flowRate;
+        summary.startingTotalizer = flowData.totalizer;
+        summary.periodStartMs = sampleTimeMs;
+    }
+    else if (summary.periodStartMs == 0 && sampleTimeMs > 0)
+    {
+        summary.periodStartMs = sampleTimeMs;
+    }
+
+    summary.flowSum += flowData.flowRate;
+    summary.velocitySum += flowData.velocity;
+    summary.minimumFlow = min(summary.minimumFlow, flowData.flowRate);
+    summary.maximumFlow = max(summary.maximumFlow, flowData.flowRate);
+    summary.sampleCount++;
+
+    const uint16_t alarmCode = currentAlarmCode();
+    if (alarmCode != 0)
+    {
+        summary.alarmCount++;
+    }
+}
+
+void resetSummary()
+{
+    summary = SummaryAccumulator();
+}
+
+void publishPendingSummary(uint64_t eventTimeMs)
+{
+    if (!summary.initialized || summary.sampleCount == 0 || eventTimeMs == 0)
+    {
+        return;
+    }
+    if (summary.pendingEventTimeMs == 0)
+    {
+        summary.pendingEventTimeMs = eventTimeMs;
+        summary.pendingSequence = nextTelemetrySequence++;
+    }
+
+    TelemetrySummary payload{
+        summary.pendingEventTimeMs,
+        summary.periodStartMs,
+        summary.flowSum / summary.sampleCount,
+        summary.minimumFlow,
+        summary.maximumFlow,
+        flowData.totalizer,
+        flowData.totalizer - summary.startingTotalizer,
+        summary.velocitySum / summary.sampleCount,
+        flowData.flowUnit,
+        flowData.volumeUnit,
+        flowData.epdAlarm,
+        flowData.excitationAlarm,
+        summary.alarmCount,
+        summary.sampleCount,
+        summary.pendingSequence,
+        summary.sampleCount == 6 ? "complete" : (summary.sampleCount > 6 ? "buffered" : "partial")
+    };
+
+    if (publishTelemetrySummary(payload))
+    {
+        resetSummary();
+    }
+}
+}
 
 void setup()
 {
@@ -143,20 +244,38 @@ void loop()
     }
 
     // ----------------------------------------------------
-    // Telemetry Polling (Every 1000ms)
+    // Sample every 10 seconds; publish one summary per minute.
     // ----------------------------------------------------
     static unsigned long lastRead = 0;
-    if (millis() - lastRead >= 1000)
+    static unsigned long lastSummaryAttempt = 0;
+    if (millis() - lastRead >= 10000)
     {
         lastRead = millis();
 
         updateFlowmeterData();
-        publishTelemetry();
+        const time_t now = time(nullptr);
+        const uint64_t sampleTimeMs = now >= 1700000000
+                ? static_cast<uint64_t>(now) * 1000ULL
+                : 0;
+        accumulateReading(sampleTimeMs);
 
-        Serial.println("----------------------");
-        Serial.printf("[%s] Flow Rate : %.3f\n", deviceConfig.deviceId.c_str(), flowData.flowRate);
-        Serial.printf("[%s] Totalizer : %.3f\n", deviceConfig.deviceId.c_str(), flowData.totalizer);
-        Serial.printf("[%s] Velocity  : %.3f\n", deviceConfig.deviceId.c_str(), flowData.velocity);
-        Serial.printf("Units: Flow=%u, Vol=%u, Damping=%u\n", flowData.flowUnit, flowData.volumeUnit, flowData.damping);
+        const uint16_t alarmCode = currentAlarmCode();
+        if (alarmCode != lastPublishedAlarmCode || alarmCode != 0)
+        {
+            const uint32_t alarmSequence = nextTelemetrySequence;
+            const uint16_t alarmValue = static_cast<uint16_t>(
+                    ((flowData.epdAlarm & 0xFF) << 8) | (flowData.excitationAlarm & 0xFF));
+            if (publishAlarmEvent(alarmCode, alarmValue, alarmSequence))
+            {
+                lastPublishedAlarmCode = alarmCode;
+                nextTelemetrySequence++;
+            }
+        }
+
+        if (millis() - lastSummaryAttempt >= 60000)
+        {
+            lastSummaryAttempt = millis();
+            publishPendingSummary(sampleTimeMs);
+        }
     }
 }

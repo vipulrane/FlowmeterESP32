@@ -4,6 +4,7 @@ This guide is for a first-time **lab/test deployment** on Windows. It covers AWS
 
 ## Important limitations before you start
 
+- This guide is for a lab/test deployment. The production target architecture and required security, tenant-isolation, recovery, and acceptance controls are documented in [PRODUCTION_PLAN.md](PRODUCTION_PLAN.md). Do not treat the plan as implemented until its acceptance gates have been completed.
 - The current Terraform configuration enables unauthenticated Cognito identities and attaches an IoT policy to the guest role. The policy permits guest connections to IoT topics and publishing to the settings topic. Treat this as a temporary test configuration only; do not expose the dashboard publicly or use real customer/device data until access is redesigned.
 - The dashboard currently has demo authentication and is not made private by creating Cognito users alone.
 - The Terraform defaults set `environment = "prod"`. Always create and check `terraform.tfvars` before planning. This guide uses a fresh `dev` deployment.

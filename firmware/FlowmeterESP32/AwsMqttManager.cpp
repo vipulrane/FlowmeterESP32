@@ -15,6 +15,15 @@
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
+#include <time.h>
+
+#ifndef AWS_IOT_SUMMARY_TOPIC
+#define AWS_IOT_SUMMARY_TOPIC ""
+#endif
+
+#ifndef AWS_IOT_DEVICE_SCOPED_TOPICS
+#define AWS_IOT_DEVICE_SCOPED_TOPICS 0
+#endif
 
 static WiFiClientSecure net;
 static PubSubClient client(net);
@@ -22,6 +31,21 @@ static PubSubClient client(net);
 static unsigned long lastReconnectAttempt = 0;
 
 #include "WifiManager.h"
+
+static String deviceTopic(const char *baseTopic)
+{
+#if AWS_IOT_DEVICE_SCOPED_TOPICS
+    return String(baseTopic) + "/" + THINGNAME;
+#else
+    return String(baseTopic);
+#endif
+}
+
+static bool publishStatus(const char *payload)
+{
+    const String topic = deviceTopic(AWS_IOT_STATUS_TOPIC);
+    return client.publish(topic.c_str(), payload);
+}
 
 /**
  * @brief Handles incoming AWS IoT MQTT JSON payloads: supports remote Wi-Fi reset/switch
@@ -40,9 +64,6 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
     memcpy(message, payload, length);
     message[length] = '\0';
 
-    Serial.print("Payload: ");
-    Serial.println(message);
-
     // Parse JSON
     JsonDocument doc;
     DeserializationError error = deserializeJson(doc, message);
@@ -52,7 +73,7 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
         Serial.print("âŒ JSON Parse Failed: ");
         Serial.println(error.f_str());
 
-        client.publish(AWS_IOT_STATUS_TOPIC, "{\"success\":false,\"error\":\"Invalid JSON\"}");
+        publishStatus("{\"success\":false,\"error\":\"Invalid JSON\"}");
         return;
     }
 
@@ -60,7 +81,7 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
     if (doc.containsKey("reset_wifi") && doc["reset_wifi"].as<bool>())
     {
         Serial.println("ðŸ”„ Remote WiFi Reset requested via AWS IoT!");
-        client.publish(AWS_IOT_STATUS_TOPIC, "{\"status\":\"resetting_wifi\",\"message\":\"ESP32 is clearing WiFi and rebooting into AP mode\"}");
+        publishStatus("{\"status\":\"resetting_wifi\",\"message\":\"ESP32 is clearing WiFi and rebooting into AP mode\"}");
         delay(500);
         resetWifiCredentials();
         delay(500);
@@ -76,9 +97,8 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
         newSsid.trim();
         if (newSsid.length() > 0)
         {
-            Serial.printf("📶 Remote WiFi Switch requested -> SSID: %s\n", newSsid.c_str());
             addOrUpdateWifiProfile(newSsid, newPass);
-            client.publish(AWS_IOT_STATUS_TOPIC, "{\"status\":\"wifi_updated\",\"message\":\"ESP32 saved new WiFi credentials and is rebooting\"}");
+            publishStatus("{\"status\":\"wifi_updated\",\"message\":\"ESP32 saved new WiFi credentials and is rebooting\"}");
             delay(500);
             ESP.restart();
             return;
@@ -113,7 +133,7 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
     if (!hasFlowUnit && !hasVolumeUnit && !hasDamping && !hasFlowRange && !hasMinFlow && !hasMaxFlow)
     {
         Serial.println("âŒ No valid settings found in payload");
-        client.publish(AWS_IOT_STATUS_TOPIC, "{\"success\":false,\"error\":\"No valid settings keys found\"}");
+        publishStatus("{\"success\":false,\"error\":\"No valid settings keys found\"}");
         return;
     }
 
@@ -144,12 +164,12 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
                  flowData.flowUnit, flowData.volumeUnit, flowData.damping,
                  flowData.flowRateRangeHigh, flowData.flowRateRangeLow,
                  flowData.flowRateRangeHigh, flowData.flowRateRangeLow);
-        client.publish(AWS_IOT_STATUS_TOPIC, response);
+        publishStatus(response);
     }
     else
     {
         Serial.println("âŒ Modbus write failed");
-        client.publish(AWS_IOT_STATUS_TOPIC, "{\"success\":false,\"error\":\"Modbus write failed\"}");
+        publishStatus("{\"success\":false,\"error\":\"Modbus write failed\"}");
     }
     Serial.println("====================================");
 }
@@ -201,12 +221,13 @@ static bool connectAWS()
         Serial.println(" âœ… Connected to AWS IoT Core!");
 
         // Subscribe to settings topic
-        client.subscribe(AWS_IOT_SUBSCRIBE_TOPIC);
+        const String settingsTopic = deviceTopic(AWS_IOT_SUBSCRIBE_TOPIC);
+        client.subscribe(settingsTopic.c_str());
         Serial.print("Subscribed to topic: ");
-        Serial.println(AWS_IOT_SUBSCRIBE_TOPIC);
+        Serial.println(settingsTopic);
 
         // Publish online status
-        client.publish(AWS_IOT_STATUS_TOPIC, "{\"status\":\"online\",\"device\":\"ESP32_Flowmeter\"}");
+        publishStatus("{\"status\":\"online\"}");
         return true;
     }
     else
@@ -274,64 +295,93 @@ void handleAwsMqtt()
     }
 }
 
-/** Serializes live flowmeter measurements, alarms, and device metadata to `AWS_IOT_PUBLISH_TOPIC`. */
-void publishTelemetry()
+bool publishTelemetrySummary(const TelemetrySummary &summary)
 {
+    if (AWS_IOT_SUMMARY_TOPIC[0] == '\0')
+    {
+        Serial.println("AWS Basic Ingest summary topic is not configured.");
+        return false;
+    }
     if (!client.connected())
     {
-        return;
+        return false;
     }
 
-    char json[560];
-    snprintf(
+    char json[512];
+    const int length = snprintf(
         json,
         sizeof(json),
-        "{\"deviceId\":\"%s\","
-        "\"customerId\":\"%s\","
-        "\"model\":\"%s\","
-        "\"flow_rate\":%.3f,"
-        "\"totalizer\":%.3f,"
-        "\"totalizer_reverse\":%.3f,"
-        "\"totalizer_net\":%.3f,"
-        "\"velocity\":%.3f,"
-        "\"flow_ratio\":%.2f,"
-        "\"min_flow_rate\":%u,"
-        "\"max_flow_rate\":%u,"
-        "\"flow_range\":%u,"
-        "\"flow_range_high\":%u,"
-        "\"flow_range_low\":%u,"
-        "\"epd_value\":%u,"
-        "\"epd_alarm\":%u,"
-        "\"exc_alarm\":%u,"
-        "\"flow_unit\":%u,"
-        "\"volume_unit\":%u,"
-        "\"damping\":%u}",
-        deviceConfig.deviceId.c_str(),
-        deviceConfig.customerId.c_str(),
-        deviceConfig.meterModel.c_str(),
-        flowData.flowRate,
-        flowData.totalizer,
-        flowData.reverseTotalizer,
-        flowData.netTotalizer,
-        flowData.velocity,
-        flowData.flowRatio,
-        flowData.flowRateRangeHigh,
-        flowData.flowRateRangeLow,
-        flowData.flowRateRange,
-        flowData.flowRateRangeHigh,
-        flowData.flowRateRangeLow,
-        flowData.epdValue,
-        flowData.epdAlarm,
-        flowData.excitationAlarm,
-        flowData.flowUnit,
-        flowData.volumeUnit,
-        flowData.damping
-    );
+        "{\"eventTimeMs\":%llu,\"periodStartMs\":%llu,\"avgFlowRate\":%.3f,"
+        "\"minFlowRate\":%.3f,\"maxFlowRate\":%.3f,\"totalizer\":%.3f,"
+        "\"totalizerDelta\":%.3f,\"avgVelocity\":%.3f,\"flowUnit\":%u,"
+        "\"volumeUnit\":%u,\"epdAlarm\":%u,\"excitationAlarm\":%u,"
+        "\"alarmCount\":%lu,\"sampleCount\":%lu,\"sequence\":%lu,\"dataQuality\":\"%s\"}",
+        static_cast<unsigned long long>(summary.eventTimeMs),
+        static_cast<unsigned long long>(summary.periodStartMs),
+        summary.averageFlowRate,
+        summary.minimumFlowRate,
+        summary.maximumFlowRate,
+        summary.totalizer,
+        summary.totalizerDelta,
+        summary.averageVelocity,
+        summary.flowUnit,
+        summary.volumeUnit,
+        summary.epdAlarm,
+        summary.excitationAlarm,
+        static_cast<unsigned long>(summary.alarmCount),
+        static_cast<unsigned long>(summary.sampleCount),
+        static_cast<unsigned long>(summary.sequence),
+        summary.dataQuality);
 
-    client.publish(AWS_IOT_PUBLISH_TOPIC, json);
-    Serial.print("📤 Published Telemetry to AWS [via ");
-    Serial.print(WiFi.status() == WL_CONNECTED ? "WiFi" : "Cellular (Airtel)");
-    Serial.print("]: ");
-    Serial.println(json);
+    if (length <= 0 || static_cast<size_t>(length) >= sizeof(json))
+    {
+        Serial.println("Telemetry summary serialization failed.");
+        return false;
+    }
+
+    const bool published = client.publish(AWS_IOT_SUMMARY_TOPIC, json);
+    if (!published)
+    {
+        Serial.println("Telemetry summary publish failed; summary remains buffered in RAM.");
+    }
+    return published;
+}
+
+bool publishAlarmEvent(uint16_t alarmCode, uint16_t alarmValue, uint32_t sequence)
+{
+#ifndef AWS_IOT_ALARM_TOPIC
+    (void)alarmCode;
+    (void)alarmValue;
+    (void)sequence;
+    return false;
+#else
+    if (!client.connected())
+    {
+        return false;
+    }
+
+    const time_t now = time(nullptr);
+    if (now < 1700000000)
+    {
+        Serial.println("Alarm publish deferred until device time is synchronized.");
+        return false;
+    }
+
+    char json[192];
+    const int length = snprintf(
+        json,
+        sizeof(json),
+        "{\"eventTimeMs\":%llu,\"alarmCode\":%u,\"alarmValue\":%u,\"sequence\":%lu}",
+        static_cast<unsigned long long>(now) * 1000ULL,
+        alarmCode,
+        alarmValue,
+        static_cast<unsigned long>(sequence));
+    if (length <= 0 || static_cast<size_t>(length) >= sizeof(json))
+    {
+        Serial.println("Alarm event serialization failed.");
+        return false;
+    }
+    return client.publish(AWS_IOT_ALARM_TOPIC, json);
+#endif
 }
 

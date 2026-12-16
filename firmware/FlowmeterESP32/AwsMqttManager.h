@@ -3,13 +3,14 @@
  * @brief AWS IoT Core TLS MQTT client, shadow/command subscriber, and telemetry publisher.
  *
  * Synchronizes NTP time for X.509 certificate verification, maintains the MQTT connection
- * over Wi-Fi or SIM800L GSM fallback, publishes 1 Hz telemetry JSON, and handles remote
+ * over Wi-Fi or SIM800L GSM fallback, publishes minute summaries, and handles remote
  * Wi-Fi and Modbus configuration commands.
  */
 #ifndef AWS_MQTT_MANAGER_H
 #define AWS_MQTT_MANAGER_H
 
 #include <Arduino.h>
+#include "TelemetrySummary.h"
 
 /** Configures TLS certificates, NTP clock sync, and the AWS IoT MQTT endpoint/callback. */
 void initAwsMqtt();
@@ -17,8 +18,11 @@ void initAwsMqtt();
 /** Maintains the active MQTT session and triggers automatic reconnection when disconnected. */
 void handleAwsMqtt();
 
-/** Serializes current flowmeter telemetry and metadata to JSON and publishes to AWS IoT. */
-void publishTelemetry();
+/** Publishes a bounded one-minute summary through the configured AWS IoT Basic Ingest topic. */
+bool publishTelemetrySummary(const TelemetrySummary &summary);
+
+/** Publishes an alarm state change immediately; returns false if it could not be sent. */
+bool publishAlarmEvent(uint16_t alarmCode, uint16_t alarmValue, uint32_t sequence);
 
 /** Returns true if the MQTT client currently holds an active session with AWS IoT Core. */
 bool isAwsMqttConnected();

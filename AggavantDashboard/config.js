@@ -1,0 +1,1 @@
+window.AGGAVANT_CONFIG = {};

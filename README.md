@@ -6,6 +6,8 @@ An industrial IoT telemetry platform connecting RS-485 Modbus electromagnetic fl
 
 ## Architecture Overview
 
+The diagram below reflects the original lab deployment. The isolated production stack under `terraform/production` uses the new API-based path described later in this README; the legacy deployment and Terraform state are intentionally preserved.
+
 ```mermaid
 graph TD
     A["Electromagnetic Flowmeter<br>(Modbus RS485 RTU)"] -->|"RO / DI / DE / RE"| B["MAX485 Transceiver"]
@@ -33,7 +35,7 @@ graph TD
 FlowmeterESP32_V2/
 ├── firmware/
 │   └── FlowmeterESP32/                 # Arduino / ESP32 Gateway Sketch
-│       ├── FlowmeterESP32.ino          # Main setup & loop (1s telemetry, 10s failover watchdog, 3s BOOT button)
+│       ├── FlowmeterESP32.ino          # Main setup & loop (10s sampling, minute summaries, failover watchdog)
 │       ├── Config.h                    # Default Wi-Fi seed, Modbus RS-485 pins, SIM800L & IP5306 I2C pins
 │       ├── Registers.h                 # Flowmeter Modbus Protocol V1.3.1 register addresses
 │       ├── FlowmeterData.h             # Shared live telemetry & parameter struct
@@ -62,13 +64,18 @@ FlowmeterESP32_V2/
 │   └── assets/
 │       └── aggavant-logo.jpeg          # Aggavant company logo
 │
+├── backend/                            # Java 17 API Lambda (Maven)
+│   └── src/main/java/...               # JWT-authorized, tenant-scoped read API
+│
 ├── tools/                              # Factory & Field Commissioning Utilities
 │   ├── Factory_Configurator.html       # Web Serial bench configurator for handheld USB barcode scanners
 │   └── Barcode_Generator.html          # Printable Code128 barcode label sheet generator
 │
 ├── docs/                               # Operational & Commissioning Documentation
 │   ├── USER_MANUAL.md                  # End-to-end operator guide, RBAC workflows, and field diagnostics
-│   └── BARCODE_PROVISIONING.md         # Mobile camera & Web Serial barcode provisioning reference
+│   ├── BARCODE_PROVISIONING.md         # Mobile camera & Web Serial barcode provisioning reference
+│   ├── PRODUCTION_PLAN.md              # Low-cost serverless backend, security, rollout, and acceptance plan
+│   └── SETUP_FROM_SCRATCH.md           # Legacy lab/test deployment walkthrough
 │
 └── terraform/                          # AWS Infrastructure as Code (Terraform)
     ├── main.tf                         # AWS provider & region setup
@@ -77,7 +84,8 @@ FlowmeterESP32_V2/
     ├── dynamodb.tf                     # Telemetry, Devices, Dealers, End Users, and SIM Recharge tables
     ├── iot_rule.tf                     # AWS IoT Topic Rule -> DynamoDB serverless ingestion
     ├── outputs.tf                      # Endpoints & ready-to-paste `dashboard_config_snippet`
-    └── terraform.tfvars.example        # Sample Terraform input variables
+    ├── terraform.tfvars.example        # Legacy lab Terraform variables
+    └── production/                     # Isolated new Cognito/API/DynamoDB/S3/IoT stack
 ```
 
 ---
@@ -107,7 +115,7 @@ FlowmeterESP32_V2/
 ## Key Platform Capabilities
 
 1. **Resilient Dual-Network Failover**:
-   * Runs persistent `WIFI_AP_STA`: keeps an open setup hotspot (`Flowmeter_Setup_AP` @ `192.168.4.1`) active while connecting to up to **3 priority Wi-Fi profiles** stored in ESP32 NVS flash.
+   * Runs `WIFI_AP_STA`: keeps a password-protected setup hotspot (`Flowmeter_Setup_AP` @ `192.168.4.1`) active when a unique per-device `SETUP_AP_PASSWORD` is configured, while connecting to up to **3 priority Wi-Fi profiles** stored in ESP32 NVS flash.
    * Performs active TCP reachability checks (`8.8.8.8:53` / `1.1.1.1:53`) so captive or internet-less routers fail over cleanly to **SIM800L 2G GPRS**, and re-probes Wi-Fi every 5 minutes to switch back when broadband returns.
 2. **Field & Factory Provisioning**:
    * **Mobile Camera Portal**: Connect to `Flowmeter_Setup_AP` (`http://192.168.4.1`) to configure Wi-Fi, device identity, and Modbus min/max range via smartphone barcode scanning.
@@ -124,7 +132,13 @@ FlowmeterESP32_V2/
 
 For a beginner-friendly Windows walkthrough covering AWS account access, Terraform, manual IoT device provisioning, firmware upload, Wi-Fi setup, verification, costs, and cleanup, see [docs/SETUP_FROM_SCRATCH.md](docs/SETUP_FROM_SCRATCH.md).
 
-### 1. Deploy AWS Cloud Infrastructure (Terraform)
+For the target low-cost production architecture, security requirements, staged rollout, and production acceptance gates, see [docs/PRODUCTION_PLAN.md](docs/PRODUCTION_PLAN.md).
+
+The `Aggavant-2` branch adds a separate production-stack scaffold: Cognito Hosted UI sign-in, a JWT-protected Java API, scoped device/membership/summary tables, Basic Ingest rules, Firehose/S3 archive delivery, private CloudFront dashboard hosting, and an API-backed Aggavant dashboard mode. It intentionally does not reuse the existing Terraform state.
+
+This scaffold is **not yet production-ready**: archived-history reads, user/device administration, exports, remote settings, durable firmware offline storage, production account/state bootstrap, and acceptance testing still need completion. Do not apply it to a production account until [terraform/production/README.md](terraform/production/README.md) and the production acceptance gates have been followed.
+
+### 1. Deploy the legacy lab stack (Terraform)
 Ensure Terraform (`>= 1.5`) and AWS CLI (`aws configure`) are configured for your target AWS account:
 ```bash
 cd terraform
@@ -143,6 +157,7 @@ cp firmware/FlowmeterESP32/Secrets.h.example firmware/FlowmeterESP32/Secrets.h
 Fill in:
 * `AWS_IOT_ENDPOINT` (from AWS IoT Core Settings / `terraform output`)
 * `THINGNAME` & MQTT topics (`esp32/flowmeter/data`, `esp32/flowmeter/settings`, `esp32/flowmeter/status`)
+* A unique `SETUP_AP_PASSWORD` of 8-63 characters for the field commissioning hotspot. Without it, the hotspot stays disabled.
 * Amazon Root CA 1, device X.509 certificate, and private key PEM strings
 
 ### 3. Flash ESP32 Firmware

@@ -16,6 +16,8 @@ Secrets.h
 **/.terraform/*
 *.tfstate
 *.tfstate.*
+**/backend.hcl
+backend/target/
 crash.log
 crash.*.log
 override.tf

@@ -10,19 +10,26 @@
 #include "ModbusManager.h"
 #include "AwsMqttManager.h"
 #include "GsmManager.h"
+#include "Secrets.h"
 
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <string.h>
 
 #define AP_SSID "Flowmeter_Setup_AP"
 #define DNS_PORT 53
+
+#ifndef SETUP_AP_PASSWORD
+#define SETUP_AP_PASSWORD ""
+#endif
 
 extern WebServer server;
 
 static DNSServer dnsServer;
 static bool apStarted = false;
+static bool setupApErrorReported = false;
 static bool wifiInternetOk = false;
 static uint8_t internetFailCount = 0;
 
@@ -66,10 +73,20 @@ static bool probeInternetOnce()
     return false;
 }
 
-/** Starts persistent open SoftAP (`Flowmeter_Setup_AP` @ 192.168.4.1) and wildcard DNSServer. */
+/** Starts the setup SoftAP only when a per-device password is configured. */
 static void startSetupSoftAP()
 {
     if (apStarted) return;
+    const size_t passwordLength = strlen(SETUP_AP_PASSWORD);
+    if (passwordLength < 8 || passwordLength > 63)
+    {
+        if (!setupApErrorReported)
+        {
+            Serial.println("Setup hotspot disabled: configure a unique 8-63 character SETUP_AP_PASSWORD.");
+            setupApErrorReported = true;
+        }
+        return;
+    }
 
     WiFi.mode(WIFI_AP_STA);
     WiFi.setSleep(false);
@@ -79,7 +96,11 @@ static void startSetupSoftAP()
     IPAddress netMsk(255, 255, 255, 0);
 
     WiFi.softAPConfig(apIP, apIP, netMsk);
-    WiFi.softAP(AP_SSID);
+    if (!WiFi.softAP(AP_SSID, SETUP_AP_PASSWORD))
+    {
+        Serial.println("Setup hotspot failed to start.");
+        return;
+    }
 
     dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
     dnsServer.start(DNS_PORT, "*", apIP);
@@ -127,6 +148,11 @@ void resetWifiCredentials()
 void startCaptivePortal()
 {
     startSetupSoftAP();
+    if (!apStarted)
+    {
+        Serial.println("Setup hotspot unavailable; configure SETUP_AP_PASSWORD and rebuild firmware.");
+        return;
+    }
     WiFi.disconnect(false);
     wifiInternetOk = false;
     scanNetworksCached();
@@ -195,7 +221,9 @@ bool connectToWiFi()
     scanNetworksCached();
 
     if (!hasAnySaved) {
-        Serial.println("⚠️ No saved WiFi credentials. Use Flowmeter_Setup_AP (192.168.4.1) to configure WiFi.");
+        Serial.println(apStarted
+            ? "⚠️ No saved WiFi credentials. Use Flowmeter_Setup_AP (192.168.4.1) to configure WiFi."
+            : "⚠️ No saved WiFi credentials and setup hotspot unavailable. Configure credentials through USB serial.");
         wifiInternetOk = false;
         return false;
     }

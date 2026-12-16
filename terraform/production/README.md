@@ -1,0 +1,38 @@
+# Aggavant production stack (isolated)
+
+This is a new Terraform root. It does not import, rename, or modify resources managed by `../` and its existing local state. Keep the existing lab stack separate.
+
+## What this stack creates
+
+- Cognito User Pool hosted sign-in (public SPA client; no Identity Pool or guest role)
+- API Gateway HTTP API with a Cognito JWT authorizer and request throttling
+- Java 17 Lambda API for tenant-scoped device listing, recent readings, and recent alarm/history queries
+- Separate device registry, membership, summary, and alarm DynamoDB tables
+- AWS IoT Basic Ingest rules for minute summaries and immediate alarms
+- Buffered Firehose delivery to a private, versioned S3 summary archive with a 10-year lifecycle
+- Private S3 dashboard origin and CloudFront distribution
+
+The existing production resources are deliberately not referenced. Do not initialize this root against the old local state.
+
+## Before deployment
+
+1. Create a dedicated, encrypted, versioned S3 bucket for Terraform state in the intended account. Restrict its bucket policy to named deployment roles. State locking uses S3 lockfiles.
+2. Copy `backend.hcl.example` to `backend.hcl`, enter the actual state bucket and an environment-specific key, and keep that file private.
+3. Copy `terraform.tfvars.example` to `terraform.tfvars`. Verify the 12-digit account ID, unique Cognito domain prefix, environment, dashboard callback URLs, and allowed dashboard origins.
+4. Build the Lambda artifact from the repository root with `mvn -f backend/pom.xml clean package`. The generated `backend/target/flowmeter-api.jar` is ignored by Git.
+5. Run `terraform init -backend-config=backend.hcl`, `terraform fmt -check -recursive`, `terraform validate`, and `terraform plan`. Confirm the account, resources, costs, and that no resources are being destroyed. Do not apply to production until all production acceptance gates in `docs/PRODUCTION_PLAN.md` pass.
+
+For a first dev deployment, localhost callback/origin values are provided. After the first plan/apply yields a CloudFront URL, update both callback/logout URLs and `dashboard_origins` to that exact HTTPS origin, then review and apply the follow-up plan.
+
+## Device provisioning and data schema
+
+- Provision one AWS IoT Thing per physical meter; its Thing name/client ID must match the immutable `deviceId` stored in the registry.
+- Attach the Thing-bound certificate and the output `iot_meter_policy_name`. Do not reuse certificates across devices.
+- Set a unique `SETUP_AP_PASSWORD` in each device's private `Secrets.h` before building firmware. The setup hotspot will not start if this password is missing or is outside the 8-63 character range. The local configuration server still needs authenticated commissioning controls before production use.
+- Publish minute summaries to the exact output `iot_basic_ingest_topic`; publish alarm events to `iot_basic_ingest_alarm_topic`.
+- Summary records use `eventTimeMs`, `avgFlowRate`, `minFlowRate`, `maxFlowRate`, `totalizer`, `totalizerDelta`, `avgVelocity`, `flowUnit`, `volumeUnit`, `epdAlarm`, `excitationAlarm`, `alarmCount`, `sampleCount`, `sequence`, and `dataQuality`. The IoT Rule takes the trusted `deviceId` from the attached Thing's MQTT client ID, not the payload.
+- Seed the registry and memberships through a reviewed administrative provisioning process. Membership partition key `userId` is the Cognito `sub`; sort key is `companyId`. Set `assignedDeviceIds` to a DynamoDB string set/list for limited device scope; omit it only for company-wide membership.
+
+## API readiness limitations
+
+The initial API deliberately exposes only authorized device lists, latest summaries, and bounded recent (90-day) history/alarms. Archived S3 history retrieval, user/device administration, report exports, audit records, and remote settings are not implemented yet; the API returns an explicit error for history older than the recent window. Do not enable production customers until those requirements and the rest of the documented acceptance gates are implemented and tested.

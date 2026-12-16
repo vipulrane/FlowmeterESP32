@@ -1,0 +1,153 @@
+resource "aws_iam_role" "api" {
+  name = "${var.project_name}-api-${var.environment}"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "api_data" {
+  name = "${var.project_name}-api-data-${var.environment}"
+  role = aws_iam_role.api.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = ["dynamodb:GetItem", "dynamodb:Query"]
+        Resource = [
+          aws_dynamodb_table.devices.arn,
+          "${aws_dynamodb_table.devices.arn}/index/*",
+          aws_dynamodb_table.memberships.arn,
+          aws_dynamodb_table.summaries.arn,
+          aws_dynamodb_table.alarms.arn
+        ]
+      }
+      ,
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.api.arn}:*"
+      }
+    ]
+  })
+}
+
+resource "aws_cloudwatch_log_group" "api" {
+  name              = "/aws/lambda/${var.project_name}-api-${var.environment}"
+  retention_in_days = 14
+}
+
+resource "aws_lambda_function" "api" {
+  function_name    = "${var.project_name}-api-${var.environment}"
+  role             = aws_iam_role.api.arn
+  runtime          = "java17"
+  handler          = "com.aggavant.flowmeter.ApiHandler::handleRequest"
+  filename         = var.lambda_artifact_path
+  source_code_hash = filebase64sha256(var.lambda_artifact_path)
+  memory_size      = 512
+  timeout          = 10
+
+  environment {
+    variables = {
+      DEVICES_TABLE     = aws_dynamodb_table.devices.name
+      MEMBERSHIPS_TABLE = aws_dynamodb_table.memberships.name
+      TELEMETRY_TABLE   = aws_dynamodb_table.summaries.name
+      ALARMS_TABLE      = aws_dynamodb_table.alarms.name
+    }
+  }
+
+  depends_on = [
+    aws_cloudwatch_log_group.api,
+    aws_iam_role_policy.api_data
+  ]
+}
+
+resource "aws_apigatewayv2_api" "http" {
+  name          = "${var.project_name}-api-${var.environment}"
+  protocol_type = "HTTP"
+
+  cors_configuration {
+    allow_origins = var.dashboard_origins
+    allow_methods = ["GET", "OPTIONS"]
+    allow_headers = ["authorization", "content-type"]
+    max_age       = 300
+  }
+}
+
+resource "aws_apigatewayv2_authorizer" "cognito" {
+  api_id           = aws_apigatewayv2_api.http.id
+  authorizer_type  = "JWT"
+  identity_sources = ["$request.header.Authorization"]
+  name             = "${var.project_name}-cognito-jwt"
+
+  jwt_configuration {
+    audience = [aws_cognito_user_pool_client.dashboard.id]
+    issuer   = "https://${aws_cognito_user_pool.users.endpoint}"
+  }
+}
+
+resource "aws_apigatewayv2_integration" "api" {
+  api_id                 = aws_apigatewayv2_api.http.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.api.invoke_arn
+  integration_method     = "POST"
+  payload_format_version = "2.0"
+}
+
+resource "aws_apigatewayv2_route" "devices" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/devices"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "latest" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/devices/{deviceId}/latest"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "history" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/devices/{deviceId}/telemetry"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "alarms" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/devices/{deviceId}/alarms"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_stage" "default" {
+  api_id      = aws_apigatewayv2_api.http.id
+  name        = "$default"
+  auto_deploy = true
+
+  default_route_settings {
+    throttling_burst_limit = 50
+    throttling_rate_limit  = 10
+  }
+}
+
+resource "aws_lambda_permission" "api_gateway" {
+  statement_id  = "AllowHttpApiInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.api.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.http.execution_arn}/*/*"
+}
