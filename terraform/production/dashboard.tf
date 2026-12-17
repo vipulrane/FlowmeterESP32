@@ -105,10 +105,11 @@ locals {
 resource "aws_s3_object" "dashboard" {
   for_each = local.dashboard_files
 
-  bucket = aws_s3_bucket.dashboard.id
-  key    = each.value
-  source = "${path.module}/../../AggavantDashboard/${each.value}"
-  etag   = filemd5("${path.module}/../../AggavantDashboard/${each.value}")
+  bucket        = aws_s3_bucket.dashboard.id
+  key           = each.value
+  source        = "${path.module}/../../AggavantDashboard/${each.value}"
+  etag          = filemd5("${path.module}/../../AggavantDashboard/${each.value}")
+  cache_control = each.value == "production-app.js" ? "no-cache, no-store, must-revalidate" : null
   content_type = lookup({
     ".css"  = "text/css"
     ".html" = "text/html"

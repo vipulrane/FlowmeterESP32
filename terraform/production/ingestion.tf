@@ -4,6 +4,7 @@ locals {
   iot_rule_name_prefix     = replace(var.project_name, "-", "_")
   basic_ingest_topic       = "$aws/rules/${local.summary_rule_name}/${var.mqtt_summary_topic}"
   basic_ingest_alarm_topic = "$aws/rules/${local.alarm_rule_name}/esp32/flowmeter/alarm"
+  legacy_telemetry_topic   = "esp32/flowmeter/data"
 }
 
 resource "aws_iam_role" "firehose" {
@@ -166,6 +167,48 @@ resource "aws_iot_topic_rule" "summaries" {
   }
 }
 
+resource "aws_iot_topic_rule" "legacy_telemetry" {
+  count       = var.environment == "dev" ? 1 : 0
+  name        = "${local.iot_rule_name_prefix}_legacy_telemetry_${var.environment}"
+  description = "Map legacy raw meter readings to single-sample dev summaries."
+  enabled     = true
+  sql_version = "2016-03-23"
+  sql = join(" ", [
+    "SELECT clientId() AS deviceId, timestamp() AS timestamp, timestamp() AS ingestedAtMs,",
+    "(floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt,",
+    "timestamp() AS eventTimeMs, timestamp() AS periodStartMs,",
+    "flow_rate AS avgFlowRate, flow_rate AS minFlowRate, flow_rate AS maxFlowRate,",
+    "totalizer AS totalizer, 0 AS totalizerDelta, velocity AS avgVelocity,",
+    "flow_unit AS flowUnit, volume_unit AS volumeUnit,",
+    "epd_alarm AS epdAlarm, exc_alarm AS excitationAlarm,",
+    "(epd_alarm + exc_alarm) AS alarmCount, 1 AS sampleCount, 0 AS sequence,",
+    "'legacy_single_sample' AS dataQuality",
+    "FROM '${local.legacy_telemetry_topic}'",
+    "WHERE clientId() = 'ESP32_Flowmeter'"
+  ])
+
+  dynamodbv2 {
+    role_arn = aws_iam_role.iot_rule.arn
+    put_item {
+      table_name = aws_dynamodb_table.summaries.name
+    }
+  }
+
+  firehose {
+    role_arn             = aws_iam_role.iot_rule.arn
+    delivery_stream_name = aws_kinesis_firehose_delivery_stream.summaries.name
+    separator            = "\n"
+  }
+
+  error_action {
+    sqs {
+      role_arn   = aws_iam_role.iot_rule.arn
+      queue_url  = aws_sqs_queue.ingest_errors.url
+      use_base64 = false
+    }
+  }
+}
+
 resource "aws_iot_topic_rule" "alarms" {
   name        = local.alarm_rule_name
   description = "Route immediate device alarm state changes to the alarm table."
@@ -213,11 +256,16 @@ resource "aws_iot_policy" "meter" {
       {
         Effect = "Allow"
         Action = ["iot:Publish"]
-        Resource = [
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.summary_rule_name}/${var.mqtt_summary_topic}",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.alarm_rule_name}/esp32/flowmeter/alarm",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/esp32/flowmeter/status/$${iot:Connection.Thing.ThingName}"
-        ]
+        Resource = concat(
+          [
+            "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.summary_rule_name}/${var.mqtt_summary_topic}",
+            "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.alarm_rule_name}/esp32/flowmeter/alarm",
+            "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/esp32/flowmeter/status/$${iot:Connection.Thing.ThingName}"
+          ],
+          var.environment == "dev" ? [
+            "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/${local.legacy_telemetry_topic}"
+          ] : []
+        )
         Condition = {
           Bool = { "iot:Connection.Thing.IsAttached" = "true" }
         }

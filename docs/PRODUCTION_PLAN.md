@@ -2,23 +2,24 @@
 
 ## Status and scope
 
-This is the target architecture and delivery checklist, not a claim that the system is production-ready today. The `Aggavant-2` branch includes an isolated production-stack scaffold and an initial authenticated read API/dashboard mode. The existing Terraform/deployed dashboard remain the legacy lab implementation, and several production capabilities and acceptance gates are still outstanding.
+This is the target architecture and delivery checklist, not a claim that the system is production-ready today. The isolated `terraform/production/` stack has been applied to the AWS `dev` environment, including the initial authenticated read API and redesigned dashboard. This is separate from the legacy lab stack; several production capabilities and acceptance gates are still outstanding. See [PROJECT_STATUS_HANDOFF.md](./PROJECT_STATUS_HANDOFF.md) for the current delivered state and immediate next steps.
 
 The initial target is 24 flowmeters in `ap-south-1` (Mumbai), with low recurring AWS cost, company-level data isolation, a Java backend, and no always-on EC2, Application Load Balancer, or NAT Gateway. The accepted long-term retention target is one-minute summaries for 10 years; optional high-resolution samples are retained for only about 24 hours.
 
 ## Current-state gaps to close
 
-The original deployment remains in the legacy `terraform/` root and `dashboard/` folder. `terraform/production/` is a new, separate scaffold on this branch:
+The original deployment remains in the legacy `terraform/` root and `dashboard/` folder. `terraform/production/` is a separate stack currently deployed to `dev`; the directory name does not mean that production acceptance is complete:
 
-- Firmware now samples every 10 seconds and aggregates minute summaries, but its pending aggregate is RAM-only; it is not power-loss-safe store-and-forward and PubSubClient does not confirm AWS rule delivery.
+- Firmware now samples and publishes a telemetry summary every 10 seconds. Failed publishes remain aggregated in RAM; this is not power-loss-safe store-and-forward, and PubSubClient does not confirm AWS rule delivery.
+- The 10-second cloud interval creates roughly six times the ingest and storage writes of the original one-minute target; cost estimates below still assume one-minute summaries and need recalculation before production rollout.
 - The new IoT rules route summaries to DynamoDB and buffered Firehose/S3, but failure-queue replay, archive retrieval, and full alarm operations still need implementation and tests.
 - The new API authorizes reads using Cognito `sub` plus trusted membership/device records. The endpoints for provisioning, user/device administration, exports, and remote settings are not implemented.
-- The new Aggavant dashboard can use Cognito Hosted UI and the API when configured; it is a read-only MVP. User management, reports, analytics history, and other actions are not yet wired to backend endpoints.
+- The new Aggavant dashboard is deployed with Cognito Hosted UI and the API; it is a read-only MVP. User management, reports, analytics history, and other actions are not yet wired to backend endpoints.
 - The legacy Cognito Identity Pool still permits unauthenticated identities and the legacy dashboard still has direct IoT access. Do not expose that legacy dashboard to customers.
 - The ESP32 setup access point now requires a unique 8-63 character `SETUP_AP_PASSWORD` in the private device `Secrets.h` and fails closed if it is missing. The local configuration server still lacks authenticated commissioning controls; signed OTA, flash/NVS protections, and credential rotation remain launch requirements.
-- The legacy Terraform root uses local state and a `prod` default. The new root requires a separately created remote state bucket and backend config; it has not been applied or security-reviewed.
+- The legacy Terraform root uses local state and a `prod` default. Before a production deployment, configure and verify a separate encrypted, versioned remote state backend, production account/configuration, and reviewed plan. The current dev deployment has not passed production security review or acceptance gates.
 
-Do not expose the legacy dashboard or guest IoT access to real customers. Do not apply the new root until its isolated remote state, account, callback URLs, device policy, and plan have been reviewed.
+Do not expose the legacy dashboard or guest IoT access to real customers. Do not deploy this stack to production until its remote state, account, callback URLs, device policy, and plan have been reviewed.
 
 ## Target low-cost architecture
 

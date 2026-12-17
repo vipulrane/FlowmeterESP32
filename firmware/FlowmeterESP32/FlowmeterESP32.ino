@@ -10,7 +10,7 @@
  *    priority STA Wi-Fi connection with active WAN reachability probing.
  *  - Automatically fails over to a SIM800L GSM/GPRS cellular modem when Wi-Fi is offline
  *    or lacks upstream internet, and returns to Wi-Fi once recovered.
- *  - Publishes one-minute telemetry summaries and receives per-device configuration updates via AWS IoT Core.
+ *  - Publishes telemetry readings every 10 seconds and receives per-device configuration updates via AWS IoT Core.
  */
 #include "ModbusManager.h"
 #include "WifiManager.h"
@@ -113,7 +113,7 @@ void publishPendingSummary(uint64_t eventTimeMs)
         summary.alarmCount,
         summary.sampleCount,
         summary.pendingSequence,
-        summary.sampleCount == 6 ? "complete" : (summary.sampleCount > 6 ? "buffered" : "partial")
+        summary.sampleCount == 1 ? "complete" : "buffered"
     };
 
     if (publishTelemetrySummary(payload))
@@ -244,7 +244,7 @@ void loop()
     }
 
     // ----------------------------------------------------
-    // Sample every 10 seconds; publish one summary per minute.
+    // Sample and publish telemetry every 10 seconds.
     // ----------------------------------------------------
     static unsigned long lastRead = 0;
     static unsigned long lastSummaryAttempt = 0;
@@ -272,7 +272,7 @@ void loop()
             }
         }
 
-        if (millis() - lastSummaryAttempt >= 60000)
+        if (millis() - lastSummaryAttempt >= 10000)
         {
             lastSummaryAttempt = millis();
             publishPendingSummary(sampleTimeMs);

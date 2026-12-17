@@ -8,7 +8,7 @@ This is a new Terraform root. It does not import, rename, or modify resources ma
 - API Gateway HTTP API with a Cognito JWT authorizer and request throttling
 - Java 17 Lambda API for tenant-scoped device listing, recent readings, and recent alarm/history queries
 - Separate device registry, membership, summary, and alarm DynamoDB tables
-- AWS IoT Basic Ingest rules for minute summaries and immediate alarms
+- AWS IoT Basic Ingest rules for 10-second telemetry readings and immediate alarms
 - Buffered Firehose delivery to a private, versioned S3 summary archive with a 10-year lifecycle. Dynamic partitioning requires a 64 MiB minimum buffer; the configured 15-minute interval controls low-volume delivery latency.
 - Private S3 dashboard origin and CloudFront distribution
 
@@ -29,9 +29,15 @@ For a first dev deployment, localhost callback/origin values are provided. After
 - Provision one AWS IoT Thing per physical meter; its Thing name/client ID must match the immutable `deviceId` stored in the registry.
 - Attach the Thing-bound certificate and the output `iot_meter_policy_name`. Do not reuse certificates across devices.
 - Set a unique `SETUP_AP_PASSWORD` in each device's private `Secrets.h` before building firmware. The setup hotspot will not start if this password is missing or is outside the 8-63 character range. The local configuration server still needs authenticated commissioning controls before production use.
-- Publish minute summaries to the exact output `iot_basic_ingest_topic`; publish alarm events to `iot_basic_ingest_alarm_topic`.
+- Publish telemetry every 10 seconds to the exact output `iot_basic_ingest_topic`; publish alarm events to `iot_basic_ingest_alarm_topic`.
 - Summary records use `eventTimeMs`, `avgFlowRate`, `minFlowRate`, `maxFlowRate`, `totalizer`, `totalizerDelta`, `avgVelocity`, `flowUnit`, `volumeUnit`, `epdAlarm`, `excitationAlarm`, `alarmCount`, `sampleCount`, `sequence`, and `dataQuality`. The IoT Rule takes the trusted `deviceId` from the attached Thing's MQTT client ID, not the payload.
 - Seed the registry and memberships through a reviewed administrative provisioning process. Membership partition key `userId` is the Cognito `sub`; sort key is `companyId`. Set `assignedDeviceIds` to a DynamoDB string set/list for limited device scope; omit it only for company-wide membership.
+
+### Development-only legacy telemetry bridge
+
+When `environment` is `dev`, the meter policy additionally permits the attached Thing to publish to the legacy `esp32/flowmeter/data` topic. A dev-only IoT Rule, filtered to client ID `ESP32_Flowmeter`, maps each legacy raw reading into the summaries table and Firehose archive. The Thing name from the MQTT client ID supplies `deviceId`; the payload's `deviceId` is not trusted.
+
+This bridge represents each reading as a single-sample record (`avgFlowRate`, `minFlowRate`, and `maxFlowRate` are the same value; `totalizerDelta` is zero). It does not recreate minute aggregates or historical deltas. It only works if the existing firmware's AWS IoT endpoint is for this same account and region, and the certificate is active with the dev policy attached. The bridge is disabled outside `dev`; do not use it as a production ingestion path.
 
 ## API readiness limitations
 
