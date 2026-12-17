@@ -201,7 +201,7 @@ class ApiHandlerSecurityTest {
                 "summaries", "alarms", "companies", "preferences", "pool");
         APIGatewayV2HTTPEvent event = authorizedRequest(
                 "admin-1", "/v1/admin/companies", "POST",
-                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                Map.of("cognito:groups", "[SuperAdmin]"),
                 "{\"companyId\":\"company-1\",\"companyName\":\"Company One\"}");
 
         var response = handler.handleRequest(event, null);

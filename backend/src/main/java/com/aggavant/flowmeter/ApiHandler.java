@@ -745,17 +745,14 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private static boolean isSuperAdmin(Map<String, String> claims) {
         String groupClaim = claims == null ? null : claims.get("cognito:groups");
         if (groupClaim == null || groupClaim.isBlank()) return false;
-        try {
-            var groups = JSON.readTree(groupClaim);
-            if (groups.isArray()) {
-                for (var group : groups) {
-                    if (group.isTextual() && "SuperAdmin".equals(group.textValue())) return true;
-                }
-            } else if (groups.isTextual()) {
-                return "SuperAdmin".equals(groups.textValue());
-            }
-        } catch (JsonProcessingException ignored) {
-            return List.of(groupClaim.split("[, ]+")).contains("SuperAdmin");
+        String normalized = groupClaim
+                .replace('[', ' ')
+                .replace(']', ' ')
+                .replace('"', ' ')
+                .replace('\'', ' ')
+                .trim();
+        for (String group : normalized.split("[,\\s]+")) {
+            if ("SuperAdmin".equals(group)) return true;
         }
         return false;
     }
