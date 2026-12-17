@@ -298,14 +298,15 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private APIGatewayV2HTTPResponse updateDevice(APIGatewayV2HTTPEvent event, String deviceId) {
         Map<String, Object> body = requestBody(event);
         rejectUnknownFields(body, Set.of("name", "plant", "model", "flowUnitLabel", "state"));
-        Map<String, AttributeValue> item = dynamo.getItem(GetItemRequest.builder()
+        Map<String, AttributeValue> existingItem = dynamo.getItem(GetItemRequest.builder()
                 .tableName(devicesTable)
                 .key(Map.of("deviceId", stringAttribute(deviceId)))
                 .consistentRead(true)
                 .build()).item();
-        if (item == null || item.isEmpty()) {
+        if (existingItem == null || existingItem.isEmpty()) {
             throw new NotFoundException("Device was not found");
         }
+        Map<String, AttributeValue> item = new HashMap<>(existingItem);
         if (body.isEmpty()) {
             throw new BadRequestException("At least one device field must be provided");
         }

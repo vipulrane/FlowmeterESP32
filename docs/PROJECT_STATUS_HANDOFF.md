@@ -26,10 +26,10 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 - The page polls the device list and each device's latest reading every 10 seconds.
 - The trend is built from up to 60 readings held in browser memory. It is not a historical backend chart and resets when the page is reloaded.
 - The Flowmeters page, single-device Analytics page, and Reports page are wired to authorized API data. History is on-demand, bounded to one device and at most seven days; CSV and browser print/PDF exports include only API results.
-- Local UI changes now include SuperAdmin-only Device Management, User Management, and organization display preferences. The pages create organizations and registry entries, invite Cognito Dealer/EndUser accounts, manage membership/device assignment and active state, deactivate/reactivate devices, and save timezone/locale preferences.
+- The SuperAdmin-only Device Management, User Management, and organization display preference pages are deployed to dev. They create organizations and registry entries, invite Cognito Dealer/EndUser accounts, manage membership/device assignment and active state, deactivate/reactivate devices, and save timezone/locale preferences.
 - A device registry entry does not provision its AWS IoT Thing or unique certificate; that remains a separate reviewed provisioning step. User invitations are sent through Cognito email.
-- Backend tests cover authorization before database access, tenant/device boundaries, inactive user/device denial, SuperAdmin route protection, public-field filtering, membership restrictions, organization/device/user provisioning, and preference validation. All 17 backend unit tests pass.
-- JavaScript syntax, Terraform formatting/validation, and local mocked-browser interactions were checked. These latest administration UI/API/Terraform changes are **not deployed**; the dev deployment still has the earlier read-only API. Real authenticated dashboard data has not yet been verified.
+- Backend tests cover authorization before database access, tenant/device boundaries, inactive user/device denial, SuperAdmin route protection, public-field filtering, membership restrictions, organization/device/user provisioning and editing, and preference validation. All 18 backend unit tests pass.
+- The administration UI, API routes, and new DynamoDB tables are deployed to dev. Device editing currently returns a Lambda `UnsupportedOperationException`; a tested backend fix is local and still needs deployment. Real authenticated telemetry data has not yet been verified.
 
 ### Backend and AWS
 
@@ -39,15 +39,14 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
   - `GET /v1/devices/{deviceId}/latest`
   - `GET /v1/devices/{deviceId}/telemetry`
   - `GET /v1/devices/{deviceId}/alarms`
-- The local API changes add SuperAdmin-only organization, device registry, user/membership, and organization preference routes. New DynamoDB tables and Cognito IAM permissions are defined locally but are not yet deployed.
+- The dev API includes SuperAdmin-only organization, device registry, user/membership, and organization preference routes. Company and preferences tables and Cognito IAM permissions are deployed.
 - Device access is checked against the signed-in Cognito user and membership/device assignments. Telemetry and alarm history are bounded to the recent 90-day window; archived S3 history is not available through the API.
 - Terraform plans and applies for the dashboard were limited to expected S3 object updates. The production dashboard JavaScript and stylesheet were fetched successfully from CloudFront.
 
 ## Immediate next steps
 
-1. Review the local backend, dashboard, and Terraform changes; build the Lambda artifact and inspect a dev Terraform plan before any apply.
-2. Deploy only after confirming the plan adds the company/preferences tables, IAM permissions, and routes without destroying or replacing existing resources.
-3. Sign in with a SuperAdmin account and verify company discovery, device registry management, user invitations/assignments/deactivation, and preference persistence against dev.
+1. Deploy the tested device-edit backend fix after reviewing that the dev Terraform plan updates only the Lambda and destroys no resources.
+2. Sign in with a SuperAdmin account and verify device edits, company discovery, user invitations/assignments/deactivation, and preference persistence against dev.
 4. Verify tenant isolation and inactive-device/user denial with real Cognito accounts before granting access to customers.
 5. Verify end-to-end telemetry: ESP32 SIM/GPRS connection -> AWS IoT publish -> IoT Rule/DynamoDB -> API latest endpoint -> dashboard refresh. Check device certificates, Thing/client ID, AWS IoT endpoint/region, topic, and policy if the readings do not arrive.
 6. Build and flash the intended firmware source, then verify actual 10-second readings and cellular/AWS connectivity with device logs. Keep the untracked C: flash-source copy synchronized with the repository firmware.

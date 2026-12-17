@@ -247,6 +247,44 @@ class ApiHandlerSecurityTest {
     }
 
     @Test
+    void superAdminCanUpdateDeviceFromImmutableDynamoDbItem() {
+        AtomicReference<PutItemRequest> written = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("ESP32_Flowmeter").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build(),
+                                "name", AttributeValue.builder().s("Old name").build(),
+                                "state", AttributeValue.builder().s("active").build())).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        written.set((PutItemRequest) arguments[0]);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/devices/ESP32_Flowmeter", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"name\":\"Updated name\",\"plant\":\"Test Bench\","
+                        + "\"model\":\"ESP32\",\"flowUnitLabel\":\"L/min\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(200, response.getStatusCode());
+        assertEquals("Updated name", written.get().item().get("name").s());
+        assertEquals("Test Bench", written.get().item().get("plant").s());
+        assertEquals("ESP32_Flowmeter", written.get().item().get("deviceId").s());
+        assertEquals("company-1", written.get().item().get("companyId").s());
+        assertEquals("attribute_exists(deviceId)", written.get().conditionExpression());
+    }
+
+    @Test
     void superAdminUserProvisioningCreatesScopedMembershipAndCognitoGroup() {
         AtomicReference<PutItemRequest> written = new AtomicReference<>();
         AtomicReference<AdminCreateUserRequest> cognitoCreate = new AtomicReference<>();
