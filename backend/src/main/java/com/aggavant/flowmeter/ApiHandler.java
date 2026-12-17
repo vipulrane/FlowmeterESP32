@@ -5,29 +5,98 @@ import com.amazonaws.services.lambda.runtime.RequestHandler;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPResponse;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import software.amazon.awssdk.services.cognitoidentityprovider.CognitoIdentityProviderClient;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUserToGroupRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreateUserRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminDisableUserRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminEnableUserRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminRemoveUserFromGroupRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AttributeType;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.DeliveryMediumType;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.UsernameExistsException;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
 import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
+import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
+import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
 
+import java.time.DateTimeException;
+import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, APIGatewayV2HTTPResponse> {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final long MAX_HISTORY_MILLIS = 90L * 24 * 60 * 60 * 1000;
     private static final int MAX_HISTORY_ITEMS = 500;
-    private static final DynamoDbClient DYNAMO = DynamoDbClient.create();
+    private static final int MAX_COMPANIES = 5000;
+    private static final Pattern ID_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,79}");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
 
-    private final String devicesTable = requiredEnv("DEVICES_TABLE");
-    private final String membershipsTable = requiredEnv("MEMBERSHIPS_TABLE");
-    private final String telemetryTable = requiredEnv("TELEMETRY_TABLE");
-    private final String alarmsTable = requiredEnv("ALARMS_TABLE");
+    private final DynamoDbClient dynamo;
+    private final CognitoIdentityProviderClient cognito;
+    private final String devicesTable;
+    private final String membershipsTable;
+    private final String telemetryTable;
+    private final String alarmsTable;
+    private final String companiesTable;
+    private final String preferencesTable;
+    private final String userPoolId;
+
+    public ApiHandler() {
+        this(
+                DynamoDbClient.create(),
+                CognitoIdentityProviderClient.create(),
+                requiredEnv("DEVICES_TABLE"),
+                requiredEnv("MEMBERSHIPS_TABLE"),
+                requiredEnv("TELEMETRY_TABLE"),
+                requiredEnv("ALARMS_TABLE"),
+                requiredEnv("COMPANIES_TABLE"),
+                requiredEnv("PREFERENCES_TABLE"),
+                requiredEnv("USER_POOL_ID"));
+    }
+
+    ApiHandler(
+            DynamoDbClient dynamo,
+            String devicesTable,
+            String membershipsTable,
+            String telemetryTable,
+            String alarmsTable) {
+        this(dynamo, null, devicesTable, membershipsTable, telemetryTable, alarmsTable,
+                "companies", "preferences", "user-pool");
+    }
+
+    ApiHandler(
+            DynamoDbClient dynamo,
+            CognitoIdentityProviderClient cognito,
+            String devicesTable,
+            String membershipsTable,
+            String telemetryTable,
+            String alarmsTable,
+            String companiesTable,
+            String preferencesTable,
+            String userPoolId) {
+        this.dynamo = dynamo;
+        this.cognito = cognito;
+        this.devicesTable = devicesTable;
+        this.membershipsTable = membershipsTable;
+        this.telemetryTable = telemetryTable;
+        this.alarmsTable = alarmsTable;
+        this.companiesTable = companiesTable;
+        this.preferencesTable = preferencesTable;
+        this.userPoolId = userPoolId;
+    }
 
     @Override
     public APIGatewayV2HTTPResponse handleRequest(APIGatewayV2HTTPEvent event, Context context) {
@@ -35,18 +104,81 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             String userId = authenticatedUserId(event);
             String method = event.getRequestContext().getHttp().getMethod();
             String path = event.getRawPath();
+            Map<String, String> claims = event.getRequestContext().getAuthorizer().getJwt().getClaims();
 
             if ("GET".equals(method) && "/v1/devices".equals(path)) {
                 return json(200, Map.of("devices", listDevices(userId)));
             }
 
             String[] segments = path.split("/");
+            if (segments.length == 5 && "v1".equals(segments[1])
+                    && "companies".equals(segments[2]) && "preferences".equals(segments[4])
+                    && "GET".equals(method)) {
+                return getCompanyPreferences(
+                        userId, requirePathId(segments[3], "Company ID"), claims);
+            }
+            if (segments.length == 4 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "companies".equals(segments[3])) {
+                requireSuperAdmin(claims);
+                if ("GET".equals(method)) {
+                    return json(200, Map.of("companies", listCompanies()));
+                }
+                if ("POST".equals(method)) {
+                    return createCompany(event);
+                }
+            }
+            if (segments.length == 6 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "companies".equals(segments[3])
+                    && "preferences".equals(segments[5])) {
+                requireSuperAdmin(claims);
+                String companyId = requirePathId(segments[4], "Company ID");
+                if ("GET".equals(method)) {
+                    return getPreferences(companyId);
+                }
+                if ("PUT".equals(method)) {
+                    return savePreferences(event, companyId);
+                }
+            }
+            if (segments.length == 4 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "devices".equals(segments[3])) {
+                requireSuperAdmin(claims);
+                if ("GET".equals(method)) {
+                    return listAdminDevices(event);
+                }
+                if ("POST".equals(method)) {
+                    return createDevice(event);
+                }
+            }
+            if (segments.length == 5 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "devices".equals(segments[3])) {
+                requireSuperAdmin(claims);
+                if ("PATCH".equals(method)) {
+                    return updateDevice(event, requirePathId(segments[4], "Device ID"));
+                }
+            }
+            if (segments.length == 4 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "users".equals(segments[3])) {
+                requireSuperAdmin(claims);
+                if ("GET".equals(method)) {
+                    return listAdminUsers(event);
+                }
+                if ("POST".equals(method)) {
+                    return createUser(event);
+                }
+            }
+            if (segments.length == 5 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "users".equals(segments[3])) {
+                requireSuperAdmin(claims);
+                if ("PATCH".equals(method)) {
+                    return updateUser(event, requirePathId(segments[4], "User ID"));
+                }
+            }
             if (segments.length == 5 && "v1".equals(segments[1]) && "devices".equals(segments[2])) {
                 String deviceId = segments[3];
                 if (deviceId.isBlank()) {
                     return json(400, Map.of("error", "Device ID is required"));
                 }
-                requireDeviceAccess(userId, deviceId);
+                requireDeviceAccess(userId, deviceId, claims);
                 if ("latest".equals(segments[4]) && "GET".equals(method)) {
                     TelemetryPage page = queryTelemetry(deviceId, null, null, 1, false);
                     if (page.items().isEmpty()) {
@@ -75,12 +207,594 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             return json(403, Map.of("error", "Access denied"));
         } catch (BadRequestException e) {
             return json(400, Map.of("error", e.getMessage()));
+        } catch (NotFoundException e) {
+            return json(404, Map.of("error", e.getMessage()));
+        } catch (UsernameExistsException e) {
+            return json(409, Map.of("error", "A Cognito user with that email already exists"));
+        } catch (ConditionalCheckFailedException e) {
+            return json(409, Map.of("error", "The requested record already exists or changed"));
         } catch (RuntimeException e) {
             if (context != null) {
                 context.getLogger().log("Request failed: " + e.getClass().getSimpleName());
             }
             return json(500, Map.of("error", "Request could not be completed"));
         }
+    }
+
+    private List<Map<String, Object>> listCompanies() {
+        Map<String, Map<String, Object>> byId = new HashMap<>();
+        scanAll(companiesTable).forEach(item -> {
+            Map<String, Object> company = toPublicCompanyMap(item);
+            Object companyId = company.get("companyId");
+            if (companyId instanceof String id) byId.put(id, company);
+        });
+        scanAll(devicesTable).forEach(item -> {
+            String companyId = stringValue(item.get("companyId"));
+            if (companyId != null && !companyId.isBlank()) {
+                String companyName = stringValue(item.get("companyName"));
+                if (companyName == null || companyName.isBlank()) companyName = companyId;
+                byId.putIfAbsent(companyId, Map.of(
+                        "companyId", companyId,
+                        "companyName", companyName,
+                        "state", "active"));
+            }
+        });
+        return byId.values().stream()
+                .sorted(java.util.Comparator.comparing(value -> String.valueOf(value.get("companyName"))))
+                .toList();
+    }
+
+    private APIGatewayV2HTTPResponse createCompany(APIGatewayV2HTTPEvent event) {
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of("companyId", "companyName"));
+        String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
+        String companyName = requiredString(body, "companyName", 120);
+        Map<String, AttributeValue> item = new HashMap<>();
+        item.put("companyId", stringAttribute(companyId));
+        item.put("companyName", stringAttribute(companyName));
+        item.put("state", stringAttribute("active"));
+        item.put("createdAt", numberAttribute(System.currentTimeMillis()));
+        dynamo.putItem(PutItemRequest.builder()
+                .tableName(companiesTable)
+                .item(item)
+                .conditionExpression("attribute_not_exists(companyId)")
+                .build());
+        return json(201, Map.of("company", toPublicCompanyMap(item)));
+    }
+
+    private APIGatewayV2HTTPResponse listAdminDevices(APIGatewayV2HTTPEvent event) {
+        String companyId = queryParameter(event, "companyId");
+        requireCompany(companyId);
+        List<Map<String, AttributeValue>> items =
+                queryCompanyItems(devicesTable, "CompanyIndex", companyId);
+        return json(200, Map.of("devices", items.stream().map(ApiHandler::toPublicDeviceMap).toList()));
+    }
+
+    private APIGatewayV2HTTPResponse createDevice(APIGatewayV2HTTPEvent event) {
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of(
+                "deviceId", "companyId", "name", "plant", "model", "flowUnitLabel"));
+        String deviceId = requirePathId(requiredString(body, "deviceId", 80), "Device ID");
+        String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
+        Map<String, AttributeValue> company = requireCompany(companyId);
+        Map<String, AttributeValue> item = new HashMap<>();
+        item.put("deviceId", stringAttribute(deviceId));
+        item.put("companyId", stringAttribute(companyId));
+        putIfPresent(item, "companyName", stringValue(company.get("companyName")));
+        putIfPresent(item, "name", optionalString(body, "name", 120));
+        putIfPresent(item, "plant", optionalString(body, "plant", 120));
+        putIfPresent(item, "model", optionalString(body, "model", 80));
+        putIfPresent(item, "flowUnitLabel", optionalString(body, "flowUnitLabel", 40));
+        item.put("state", stringAttribute("active"));
+        item.put("createdAt", numberAttribute(System.currentTimeMillis()));
+        dynamo.putItem(PutItemRequest.builder()
+                .tableName(devicesTable)
+                .item(item)
+                .conditionExpression("attribute_not_exists(deviceId)")
+                .build());
+        return json(201, Map.of("device", toPublicDeviceMap(item)));
+    }
+
+    private APIGatewayV2HTTPResponse updateDevice(APIGatewayV2HTTPEvent event, String deviceId) {
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of("name", "plant", "model", "flowUnitLabel", "state"));
+        Map<String, AttributeValue> item = dynamo.getItem(GetItemRequest.builder()
+                .tableName(devicesTable)
+                .key(Map.of("deviceId", stringAttribute(deviceId)))
+                .consistentRead(true)
+                .build()).item();
+        if (item == null || item.isEmpty()) {
+            throw new NotFoundException("Device was not found");
+        }
+        if (body.isEmpty()) {
+            throw new BadRequestException("At least one device field must be provided");
+        }
+        for (String field : Set.of("name", "plant", "model", "flowUnitLabel")) {
+            if (body.containsKey(field)) {
+                String value = optionalString(body, field, switch (field) {
+                    case "name", "plant" -> 120;
+                    case "model" -> 80;
+                    default -> 40;
+                });
+                if (value == null) {
+                    item.remove(field);
+                } else {
+                    item.put(field, stringAttribute(value));
+                }
+            }
+        }
+        if (body.containsKey("state")) {
+            String state = requiredString(body, "state", 16);
+            if (!Set.of("active", "inactive").contains(state)) {
+                throw new BadRequestException("'state' must be active or inactive");
+            }
+            item.put("state", stringAttribute(state));
+        }
+        dynamo.putItem(PutItemRequest.builder()
+                .tableName(devicesTable)
+                .item(item)
+                .conditionExpression("attribute_exists(deviceId)")
+                .build());
+        return json(200, Map.of("device", toPublicDeviceMap(item)));
+    }
+
+    private APIGatewayV2HTTPResponse listAdminUsers(APIGatewayV2HTTPEvent event) {
+        String companyId = queryParameter(event, "companyId");
+        requireCompany(companyId);
+        List<Map<String, AttributeValue>> items =
+                queryCompanyItems(membershipsTable, "CompanyMembersIndex", companyId);
+        List<Map<String, Object>> users = items.stream().map(ApiHandler::toPublicMembershipMap).toList();
+        return json(200, Map.of("users", users));
+    }
+
+    private APIGatewayV2HTTPResponse createUser(APIGatewayV2HTTPEvent event) {
+        if (cognito == null) {
+            throw new IllegalStateException("Cognito administration is not configured");
+        }
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of(
+                "companyId", "email", "displayName", "role", "assignedDeviceIds"));
+        String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
+        requireCompany(companyId);
+        String email = requiredString(body, "email", 254).toLowerCase(java.util.Locale.ROOT);
+        if (!EMAIL_PATTERN.matcher(email).matches()) {
+            throw new BadRequestException("'email' must be a valid email address");
+        }
+        String displayName = optionalString(body, "displayName", 120);
+        String role = validUserRole(requiredString(body, "role", 32));
+        Set<String> assignedDeviceIds = assignedIdsFromBody(body, companyId);
+
+        List<AttributeType> attributes = new ArrayList<>();
+        attributes.add(AttributeType.builder().name("email").value(email).build());
+        if (displayName != null) {
+            attributes.add(AttributeType.builder().name("name").value(displayName).build());
+        }
+        var created = cognito.adminCreateUser(AdminCreateUserRequest.builder()
+                .userPoolId(userPoolId)
+                .username(email)
+                .userAttributes(attributes)
+                .desiredDeliveryMediums(DeliveryMediumType.EMAIL)
+                .build()).user();
+        String userId = created == null ? null : created.attributes().stream()
+                .filter(attribute -> "sub".equals(attribute.name()))
+                .map(AttributeType::value)
+                .findFirst()
+                .orElse(null);
+        if (userId == null || userId.isBlank()) {
+            throw new IllegalStateException("Cognito did not return a user subject");
+        }
+
+        try {
+            cognito.adminAddUserToGroup(AdminAddUserToGroupRequest.builder()
+                    .userPoolId(userPoolId).username(email).groupName(role).build());
+            Map<String, AttributeValue> membership = new HashMap<>();
+            membership.put("userId", stringAttribute(userId));
+            membership.put("companyId", stringAttribute(companyId));
+            membership.put("username", stringAttribute(email));
+            membership.put("email", stringAttribute(email));
+            putIfPresent(membership, "displayName", displayName);
+            membership.put("role", stringAttribute(role));
+            membership.put("state", stringAttribute("active"));
+            if (assignedDeviceIds != null) {
+                membership.put("assignedDeviceIds", assignedDeviceAttribute(assignedDeviceIds));
+            }
+            membership.put("createdAt", numberAttribute(System.currentTimeMillis()));
+            dynamo.putItem(PutItemRequest.builder()
+                    .tableName(membershipsTable)
+                    .item(membership)
+                    .conditionExpression("attribute_not_exists(userId) AND attribute_not_exists(companyId)")
+                    .build());
+            return json(201, Map.of("user", toPublicMembershipMap(membership)));
+        } catch (RuntimeException failure) {
+            try {
+                cognito.adminDisableUser(AdminDisableUserRequest.builder()
+                        .userPoolId(userPoolId).username(email).build());
+            } catch (RuntimeException compensationFailure) {
+                failure.addSuppressed(compensationFailure);
+            }
+            throw failure;
+        }
+    }
+
+    private APIGatewayV2HTTPResponse updateUser(APIGatewayV2HTTPEvent event, String userId) {
+        if (cognito == null) {
+            throw new IllegalStateException("Cognito administration is not configured");
+        }
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of(
+                "companyId", "displayName", "role", "state", "assignedDeviceIds"));
+        String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
+        Map<String, AttributeValue> membership = dynamo.getItem(GetItemRequest.builder()
+                .tableName(membershipsTable)
+                .key(Map.of(
+                        "userId", stringAttribute(userId),
+                        "companyId", stringAttribute(companyId)))
+                .consistentRead(true)
+                .build()).item();
+        if (membership == null || membership.isEmpty()) {
+            throw new NotFoundException("User membership was not found");
+        }
+        if (body.size() == 1) {
+            throw new BadRequestException("At least one user field must be provided");
+        }
+        String username = stringValue(membership.get("username"));
+        if (username == null) {
+            username = stringValue(membership.get("email"));
+        }
+        if (username == null) {
+            throw new BadRequestException("This membership cannot be changed until it has a Cognito username");
+        }
+        String oldRole = stringValue(membership.get("role"));
+        if (oldRole != null && !Set.of("Dealer", "EndUser").contains(oldRole)) {
+            throw new BadRequestException("This membership role cannot be changed from the dashboard");
+        }
+        String newRole = body.containsKey("role")
+                ? validUserRole(requiredString(body, "role", 32))
+                : (oldRole == null ? "EndUser" : oldRole);
+        String oldState = stringValue(membership.get("state"));
+        if (oldState == null) oldState = "active";
+        String newState = body.containsKey("state") ? requiredString(body, "state", 16) : oldState;
+        if (!Set.of("active", "inactive").contains(newState)) {
+            throw new BadRequestException("'state' must be active or inactive");
+        }
+        String newName = body.containsKey("displayName")
+                ? optionalString(body, "displayName", 120)
+                : stringValue(membership.get("displayName"));
+        Set<String> newAssignedIds = body.containsKey("assignedDeviceIds")
+                ? assignedIdsFromBody(body, companyId)
+                : assignedDeviceIds(membership.get("assignedDeviceIds"));
+
+        if (body.containsKey("role") && !newRole.equals(oldRole)) {
+            cognito.adminAddUserToGroup(AdminAddUserToGroupRequest.builder()
+                    .userPoolId(userPoolId).username(username).groupName(newRole).build());
+            if (oldRole != null) {
+                cognito.adminRemoveUserFromGroup(AdminRemoveUserFromGroupRequest.builder()
+                        .userPoolId(userPoolId).username(username).groupName(oldRole).build());
+            }
+        }
+        if (!oldState.equals(newState)) {
+            if ("inactive".equals(newState)) {
+                boolean anotherActiveMembership = queryAllUserMemberships(userId).stream()
+                        .anyMatch(item -> !companyId.equals(stringValue(item.get("companyId")))
+                                && !"inactive".equals(stringValue(item.get("state"))));
+                if (!anotherActiveMembership) {
+                    cognito.adminDisableUser(AdminDisableUserRequest.builder()
+                            .userPoolId(userPoolId).username(username).build());
+                }
+            } else {
+                cognito.adminEnableUser(AdminEnableUserRequest.builder()
+                        .userPoolId(userPoolId).username(username).build());
+            }
+        }
+
+        membership.put("role", stringAttribute(newRole));
+        membership.put("state", stringAttribute(newState));
+        if (newName == null) {
+            membership.remove("displayName");
+        } else {
+            membership.put("displayName", stringAttribute(newName));
+        }
+        if (body.containsKey("assignedDeviceIds")) {
+            if (newAssignedIds == null) {
+                membership.remove("assignedDeviceIds");
+            } else {
+                membership.put("assignedDeviceIds", assignedDeviceAttribute(newAssignedIds));
+            }
+        }
+        dynamo.putItem(PutItemRequest.builder()
+                .tableName(membershipsTable)
+                .item(membership)
+                .conditionExpression("attribute_exists(userId) AND attribute_exists(companyId)")
+                .build());
+        return json(200, Map.of("user", toPublicMembershipMap(membership)));
+    }
+
+    private APIGatewayV2HTTPResponse getPreferences(String companyId) {
+        requireCompany(companyId);
+        return readPreferences(companyId);
+    }
+
+    private APIGatewayV2HTTPResponse getCompanyPreferences(
+            String userId, String companyId, Map<String, String> claims) {
+        if (isSuperAdmin(claims)) {
+            requireCompany(companyId);
+        } else {
+            List<Map<String, AttributeValue>> memberships = query(
+                    membershipsTable, "userId", userId, "companyId", companyId, null, true);
+            if (memberships.isEmpty()
+                    || "inactive".equals(stringValue(memberships.get(0).get("state")))) {
+                throw new ForbiddenException();
+            }
+        }
+        return readPreferences(companyId);
+    }
+
+    private APIGatewayV2HTTPResponse readPreferences(String companyId) {
+        Map<String, AttributeValue> item = dynamo.getItem(GetItemRequest.builder()
+                .tableName(preferencesTable)
+                .key(Map.of("companyId", stringAttribute(companyId)))
+                .consistentRead(true)
+                .build()).item();
+        Map<String, Object> preferences = new HashMap<>();
+        preferences.put("companyId", companyId);
+        preferences.put("timezone", item == null || item.isEmpty()
+                ? "Asia/Kolkata" : stringValue(item.getOrDefault("timezone", stringAttribute("Asia/Kolkata"))));
+        preferences.put("dateLocale", item == null || item.isEmpty()
+                ? "en-IN" : stringValue(item.getOrDefault("dateLocale", stringAttribute("en-IN"))));
+        return json(200, Map.of("preferences", preferences));
+    }
+
+    private APIGatewayV2HTTPResponse savePreferences(APIGatewayV2HTTPEvent event, String companyId) {
+        requireCompany(companyId);
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of("timezone", "dateLocale"));
+        String timezone = requiredString(body, "timezone", 64);
+        try {
+            ZoneId.of(timezone);
+        } catch (DateTimeException e) {
+            throw new BadRequestException("'timezone' must be a valid IANA timezone");
+        }
+        String dateLocale = requiredString(body, "dateLocale", 16);
+        if (!Set.of("en-IN", "en-US").contains(dateLocale)) {
+            throw new BadRequestException("'dateLocale' must be en-IN or en-US");
+        }
+        Map<String, AttributeValue> item = Map.of(
+                "companyId", stringAttribute(companyId),
+                "timezone", stringAttribute(timezone),
+                "dateLocale", stringAttribute(dateLocale),
+                "updatedAt", numberAttribute(System.currentTimeMillis()));
+        dynamo.putItem(PutItemRequest.builder().tableName(preferencesTable).item(item).build());
+        return json(200, Map.of("preferences", Map.of(
+                "companyId", companyId, "timezone", timezone, "dateLocale", dateLocale)));
+    }
+
+    private List<Map<String, AttributeValue>> queryCompanyItems(
+            String table, String indexName, String companyId) {
+        List<Map<String, AttributeValue>> items = new ArrayList<>();
+        Map<String, AttributeValue> lastKey = null;
+        do {
+            if (items.size() >= MAX_COMPANIES) {
+                throw new BadRequestException("Company data exceeds the supported limit");
+            }
+            QueryRequest.Builder request = QueryRequest.builder()
+                    .tableName(table)
+                    .indexName(indexName)
+                    .keyConditionExpression("#companyId = :companyId")
+                    .expressionAttributeNames(Map.of("#companyId", "companyId"))
+                    .expressionAttributeValues(Map.of(":companyId", stringAttribute(companyId)))
+                    .limit(Math.min(500, MAX_COMPANIES - items.size()));
+            if (lastKey != null) request.exclusiveStartKey(lastKey);
+            QueryResponse response = dynamo.query(request.build());
+            items.addAll(response.items());
+            lastKey = response.lastEvaluatedKey();
+        } while (lastKey != null && !lastKey.isEmpty());
+        return items;
+    }
+
+    private List<Map<String, AttributeValue>> queryAllUserMemberships(String userId) {
+        List<Map<String, AttributeValue>> items = new ArrayList<>();
+        Map<String, AttributeValue> lastKey = null;
+        do {
+            if (items.size() >= MAX_COMPANIES) {
+                throw new BadRequestException("User has more memberships than the supported limit");
+            }
+            QueryRequest.Builder request = QueryRequest.builder()
+                    .tableName(membershipsTable)
+                    .keyConditionExpression("#userId = :userId")
+                    .expressionAttributeNames(Map.of("#userId", "userId"))
+                    .expressionAttributeValues(Map.of(":userId", stringAttribute(userId)))
+                    .limit(Math.min(500, MAX_COMPANIES - items.size()));
+            if (lastKey != null) request.exclusiveStartKey(lastKey);
+            QueryResponse response = dynamo.query(request.build());
+            items.addAll(response.items());
+            lastKey = response.lastEvaluatedKey();
+        } while (lastKey != null && !lastKey.isEmpty());
+        return items;
+    }
+
+    private Map<String, AttributeValue> requireCompany(String companyId) {
+        if (companyId == null || companyId.isBlank()) {
+            throw new BadRequestException("'companyId' is required");
+        }
+        Map<String, AttributeValue> item = dynamo.getItem(GetItemRequest.builder()
+                .tableName(companiesTable)
+                .key(Map.of("companyId", stringAttribute(companyId)))
+                .consistentRead(true)
+                .build()).item();
+        if (item != null && !item.isEmpty()) {
+            return item;
+        }
+        List<Map<String, AttributeValue>> devices =
+                queryCompanyItems(devicesTable, "CompanyIndex", companyId);
+        if (devices.isEmpty()) throw new NotFoundException("Company was not found");
+        Map<String, AttributeValue> inferredCompany = new HashMap<>();
+        inferredCompany.put("companyId", stringAttribute(companyId));
+        putIfPresent(inferredCompany, "companyName", stringValue(devices.get(0).get("companyName")));
+        inferredCompany.put("state", stringAttribute("active"));
+        return inferredCompany;
+    }
+
+    private List<Map<String, AttributeValue>> scanAll(String table) {
+        List<Map<String, AttributeValue>> items = new ArrayList<>();
+        Map<String, AttributeValue> lastKey = null;
+        do {
+            if (items.size() >= MAX_COMPANIES) {
+                throw new BadRequestException("Registry exceeds the supported administrative limit");
+            }
+            ScanRequest.Builder request = ScanRequest.builder()
+                    .tableName(table)
+                    .limit(Math.min(500, MAX_COMPANIES - items.size()));
+            if (lastKey != null) request.exclusiveStartKey(lastKey);
+            ScanResponse response = dynamo.scan(request.build());
+            items.addAll(response.items());
+            lastKey = response.lastEvaluatedKey();
+        } while (lastKey != null && !lastKey.isEmpty());
+        return items;
+    }
+
+    private Set<String> assignedIdsFromBody(Map<String, Object> body, String companyId) {
+        if (!body.containsKey("assignedDeviceIds")) return null;
+        Object raw = body.get("assignedDeviceIds");
+        if (!(raw instanceof List<?> values)) {
+            throw new BadRequestException("'assignedDeviceIds' must be an array");
+        }
+        Set<String> ids = values.stream().map(value -> {
+            if (!(value instanceof String text) || text.isBlank()) {
+                throw new BadRequestException("'assignedDeviceIds' must contain non-empty strings");
+            }
+            return requirePathId(text, "Device ID");
+        }).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        Set<String> companyDeviceIds = queryCompanyItems(devicesTable, "CompanyIndex", companyId)
+                .stream().map(item -> stringValue(item.get("deviceId")))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        if (!companyDeviceIds.containsAll(ids)) {
+            throw new BadRequestException("Assigned devices must belong to the selected company");
+        }
+        return ids;
+    }
+
+    private static Map<String, Object> requestBody(APIGatewayV2HTTPEvent event) {
+        if (event.getBody() == null || event.getBody().isBlank()) {
+            throw new BadRequestException("A JSON request body is required");
+        }
+        String bodyText = event.getBody();
+        if (Boolean.TRUE.equals(event.getIsBase64Encoded())) {
+            try {
+                bodyText = new String(Base64.getDecoder().decode(bodyText), java.nio.charset.StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                throw new BadRequestException("Request body must be valid base64-encoded JSON");
+            }
+        }
+        try {
+            return JSON.readValue(bodyText, new TypeReference<>() { });
+        } catch (JsonProcessingException e) {
+            throw new BadRequestException("Request body must be valid JSON");
+        }
+    }
+
+    private static void rejectUnknownFields(Map<String, Object> body, Set<String> allowedFields) {
+        if (!allowedFields.containsAll(body.keySet())) {
+            throw new BadRequestException("Request contains unsupported fields");
+        }
+    }
+
+    private static String requiredString(Map<String, Object> body, String field, int maximumLength) {
+        Object value = body.get(field);
+        if (!(value instanceof String text) || text.isBlank() || text.length() > maximumLength) {
+            throw new BadRequestException("'" + field + "' is required and must be at most "
+                    + maximumLength + " characters");
+        }
+        return text.trim();
+    }
+
+    private static String optionalString(Map<String, Object> body, String field, int maximumLength) {
+        if (!body.containsKey(field) || body.get(field) == null) return null;
+        if (!(body.get(field) instanceof String text) || text.length() > maximumLength) {
+            throw new BadRequestException("'" + field + "' must be a string of at most "
+                    + maximumLength + " characters");
+        }
+        String trimmed = text.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static String requirePathId(String value, String label) {
+        if (value == null || !ID_PATTERN.matcher(value).matches()) {
+            throw new BadRequestException(label + " contains unsupported characters or is too long");
+        }
+        return value;
+    }
+
+    private static String queryParameter(APIGatewayV2HTTPEvent event, String name) {
+        Map<String, String> query = event.getQueryStringParameters();
+        return query == null ? null : query.get(name);
+    }
+
+    private static String validUserRole(String role) {
+        if (!Set.of("Dealer", "EndUser").contains(role)) {
+            throw new BadRequestException("'role' must be Dealer or EndUser");
+        }
+        return role;
+    }
+
+    private static void requireSuperAdmin(Map<String, String> claims) {
+        if (!isSuperAdmin(claims)) {
+            throw new ForbiddenException();
+        }
+    }
+
+    private static boolean isSuperAdmin(Map<String, String> claims) {
+        String groupClaim = claims == null ? null : claims.get("cognito:groups");
+        if (groupClaim == null || groupClaim.isBlank()) return false;
+        try {
+            var groups = JSON.readTree(groupClaim);
+            if (groups.isArray()) {
+                for (var group : groups) {
+                    if (group.isTextual() && "SuperAdmin".equals(group.textValue())) return true;
+                }
+            } else if (groups.isTextual()) {
+                return "SuperAdmin".equals(groups.textValue());
+            }
+        } catch (JsonProcessingException ignored) {
+            return List.of(groupClaim.split("[, ]+")).contains("SuperAdmin");
+        }
+        return false;
+    }
+
+    private static Map<String, Object> toPublicCompanyMap(Map<String, AttributeValue> item) {
+        Map<String, Object> result = new HashMap<>();
+        for (String field : Set.of("companyId", "companyName", "state")) {
+            if (item.containsKey(field)) result.put(field, toJavaValue(item.get(field)));
+        }
+        return result;
+    }
+
+    private static Map<String, Object> toPublicMembershipMap(Map<String, AttributeValue> item) {
+        Map<String, Object> result = new HashMap<>();
+        for (String field : Set.of(
+                "userId", "companyId", "email", "displayName", "role", "state", "assignedDeviceIds")) {
+            if (item.containsKey(field)) result.put(field, toJavaValue(item.get(field)));
+        }
+        if (!result.containsKey("state")) result.put("state", "active");
+        return result;
+    }
+
+    private static void putIfPresent(
+            Map<String, AttributeValue> item, String key, String value) {
+        if (value != null) item.put(key, stringAttribute(value));
+    }
+
+    private static AttributeValue stringAttribute(String value) {
+        return AttributeValue.builder().s(value).build();
+    }
+
+    private static AttributeValue numberAttribute(long value) {
+        return AttributeValue.builder().n(Long.toString(value)).build();
+    }
+
+    private static AttributeValue assignedDeviceAttribute(Set<String> ids) {
+        return ids.isEmpty()
+                ? AttributeValue.builder().l(List.of()).build()
+                : AttributeValue.builder().ss(ids.stream().sorted().toList()).build();
     }
 
     private APIGatewayV2HTTPResponse history(APIGatewayV2HTTPEvent event, String deviceId) {
@@ -136,6 +850,9 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         List<Map<String, Object>> result = new ArrayList<>();
 
         for (Map<String, AttributeValue> membership : memberships) {
+            if ("inactive".equals(stringValue(membership.get("state")))) {
+                continue;
+            }
             String companyId = stringValue(membership.get("companyId"));
             if (companyId == null) {
                 continue;
@@ -153,10 +870,12 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 if (lastKey != null) {
                     request.exclusiveStartKey(lastKey);
                 }
-                QueryResponse response = DYNAMO.query(request.build());
+                QueryResponse response = dynamo.query(request.build());
                 for (Map<String, AttributeValue> item : response.items()) {
                     String deviceId = stringValue(item.get("deviceId"));
-                    if (deviceId != null && TenantScope.allowsDevice(assignedIds, deviceId)) {
+                    if (deviceId != null
+                            && !"inactive".equals(stringValue(item.get("state")))
+                            && TenantScope.allowsDevice(assignedIds, deviceId)) {
                         result.add(toPublicDeviceMap(item));
                     }
                 }
@@ -169,8 +888,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return result;
     }
 
-    private void requireDeviceAccess(String userId, String deviceId) {
-        Map<String, AttributeValue> device = DYNAMO.getItem(GetItemRequest.builder()
+    private void requireDeviceAccess(String userId, String deviceId, Map<String, String> claims) {
+        Map<String, AttributeValue> device = dynamo.getItem(GetItemRequest.builder()
                 .tableName(devicesTable)
                 .key(Map.of("deviceId", AttributeValue.builder().s(deviceId).build()))
                 .consistentRead(true)
@@ -178,6 +897,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         if (device == null || device.isEmpty()) {
             throw new ForbiddenException();
         }
+        if ("inactive".equals(stringValue(device.get("state")))) {
+            throw new ForbiddenException();
+        }
+        if (isSuperAdmin(claims)) return;
         String companyId = stringValue(device.get("companyId"));
         if (companyId == null) {
             throw new ForbiddenException();
@@ -186,6 +909,9 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         List<Map<String, AttributeValue>> memberships = query(
                 membershipsTable, "userId", userId, "companyId", companyId, null, true);
         if (memberships.isEmpty()) {
+            throw new ForbiddenException();
+        }
+        if ("inactive".equals(stringValue(memberships.get(0).get("state")))) {
             throw new ForbiddenException();
         }
         Set<String> assignedIds = assignedDeviceIds(memberships.get(0).get("assignedDeviceIds"));
@@ -222,7 +948,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 .limit(limit);
 
         List<Map<String, Object>> result = new ArrayList<>();
-        QueryResponse response = DYNAMO.query(request.build());
+        QueryResponse response = dynamo.query(request.build());
         for (Map<String, AttributeValue> item : response.items()) {
             result.add(toJsonMap(item));
         }
@@ -259,7 +985,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         if (indexName != null) {
             request.indexName(indexName).consistentRead(false);
         }
-        return DYNAMO.query(request.build()).items();
+        return dynamo.query(request.build()).items();
     }
 
     private static String authenticatedUserId(APIGatewayV2HTTPEvent event) {
@@ -287,7 +1013,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         }
     }
 
-    private static Set<String> assignedDeviceIds(AttributeValue value) {
+    static Set<String> assignedDeviceIds(AttributeValue value) {
         if (value == null) {
             return null;
         }
@@ -313,7 +1039,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return result;
     }
 
-    private static Map<String, Object> toPublicDeviceMap(Map<String, AttributeValue> item) {
+    static Map<String, Object> toPublicDeviceMap(Map<String, AttributeValue> item) {
         Set<String> allowedFields = Set.of(
                 "deviceId", "companyId", "companyName", "name", "plant", "model", "flowUnitLabel", "state");
         Map<String, Object> result = new HashMap<>();
@@ -369,6 +1095,9 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
 
     private static final class UnauthorizedException extends RuntimeException { }
     private static final class ForbiddenException extends RuntimeException { }
+    private static final class NotFoundException extends RuntimeException {
+        private NotFoundException(String message) { super(message); }
+    }
     private static final class BadRequestException extends RuntimeException {
         private BadRequestException(String message) { super(message); }
     }

@@ -25,7 +25,11 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 - The authenticated dashboard now shows live summary cards, a flow trend, device status, recent readings, and a device overview with search, status filtering, and card/table views.
 - The page polls the device list and each device's latest reading every 10 seconds.
 - The trend is built from up to 60 readings held in browser memory. It is not a historical backend chart and resets when the page is reloaded.
-- Dashboard JavaScript syntax, diff checks, and mocked-browser interactions were verified. The deployed sign-in page and public assets were checked. Real authenticated dashboard data has not yet been verified.
+- The Flowmeters page, single-device Analytics page, and Reports page are wired to authorized API data. History is on-demand, bounded to one device and at most seven days; CSV and browser print/PDF exports include only API results.
+- Local UI changes now include SuperAdmin-only Device Management, User Management, and organization display preferences. The pages create organizations and registry entries, invite Cognito Dealer/EndUser accounts, manage membership/device assignment and active state, deactivate/reactivate devices, and save timezone/locale preferences.
+- A device registry entry does not provision its AWS IoT Thing or unique certificate; that remains a separate reviewed provisioning step. User invitations are sent through Cognito email.
+- Backend tests cover authorization before database access, tenant/device boundaries, inactive user/device denial, SuperAdmin route protection, public-field filtering, membership restrictions, organization/device/user provisioning, and preference validation. All 17 backend unit tests pass.
+- JavaScript syntax, Terraform formatting/validation, and local mocked-browser interactions were checked. These latest administration UI/API/Terraform changes are **not deployed**; the dev deployment still has the earlier read-only API. Real authenticated dashboard data has not yet been verified.
 
 ### Backend and AWS
 
@@ -35,25 +39,29 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
   - `GET /v1/devices/{deviceId}/latest`
   - `GET /v1/devices/{deviceId}/telemetry`
   - `GET /v1/devices/{deviceId}/alarms`
+- The local API changes add SuperAdmin-only organization, device registry, user/membership, and organization preference routes. New DynamoDB tables and Cognito IAM permissions are defined locally but are not yet deployed.
 - Device access is checked against the signed-in Cognito user and membership/device assignments. Telemetry and alarm history are bounded to the recent 90-day window; archived S3 history is not available through the API.
 - Terraform plans and applies for the dashboard were limited to expected S3 object updates. The production dashboard JavaScript and stylesheet were fetched successfully from CloudFront.
 
 ## Immediate next steps
 
-1. Sign in at the dashboard URL and verify that the intended company and device are visible.
-2. If the device list is empty, verify the Cognito user's membership record, the company/device registry records, and any `assignedDeviceIds` restriction.
-3. Verify end-to-end telemetry: ESP32 SIM/GPRS connection -> AWS IoT publish -> IoT Rule/DynamoDB -> API latest endpoint -> dashboard refresh. Check device certificates, Thing/client ID, AWS IoT endpoint/region, topic, and policy if the readings do not arrive.
-4. Build and flash the intended firmware source, then verify actual 10-second readings and cellular/AWS connectivity with device logs. Keep the untracked C: flash-source copy synchronized with the repository firmware.
-5. Run an end-to-end pilot and inspect AWS costs before increasing device count.
+1. Review the local backend, dashboard, and Terraform changes; build the Lambda artifact and inspect a dev Terraform plan before any apply.
+2. Deploy only after confirming the plan adds the company/preferences tables, IAM permissions, and routes without destroying or replacing existing resources.
+3. Sign in with a SuperAdmin account and verify company discovery, device registry management, user invitations/assignments/deactivation, and preference persistence against dev.
+4. Verify tenant isolation and inactive-device/user denial with real Cognito accounts before granting access to customers.
+5. Verify end-to-end telemetry: ESP32 SIM/GPRS connection -> AWS IoT publish -> IoT Rule/DynamoDB -> API latest endpoint -> dashboard refresh. Check device certificates, Thing/client ID, AWS IoT endpoint/region, topic, and policy if the readings do not arrive.
+6. Build and flash the intended firmware source, then verify actual 10-second readings and cellular/AWS connectivity with device logs. Keep the untracked C: flash-source copy synchronized with the repository firmware.
+7. Run an end-to-end pilot and inspect AWS costs before increasing device count.
 
 ## Backend and frontend work still pending
 
-- Backend provisioning/admin APIs for users, memberships, and devices are not implemented.
+- Archived-history API, audit records, broader reporting, and secure automated IoT Thing/certificate provisioning are not implemented.
 - Archived S3 history retrieval, reports/exports, audit records, and remote device settings/commands are not implemented.
 - Failure-queue replay, complete alarm operations, and operational alerts/metrics still need implementation and testing.
-- The dashboard is read-only. Analytics/history, reports, user/device administration, and remote settings are unavailable; navigation for unsupported features remains disabled.
+- Analytics and reports currently show per-device history only (up to seven days); company-wide/monthly aggregation is unavailable. The new administration pages are local-only until deployed and verified against dev. Remote device commands and other unsupported operations are not exposed in the UI.
 - The chart is only an in-browser live-session trend. Persistent/history charts require a history API integration and clear retention/pagination behavior.
 - Add and run backend unit/integration tests, including malformed telemetry, bounded history, authentication failures, and cross-company/device access-denial cases.
+- Add CloudWatch failure alarms and AWS Budget notifications. No alert resources have been added: no notification email was provided, and the proposed $0.25-$0.30 monthly threshold is likely too low to represent total AWS spend; confirm a realistic threshold and recipient before configuring notifications.
 
 ## Production-readiness work still pending
 
@@ -69,4 +77,4 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 
 The dev Terraform configuration has a development-only legacy telemetry bridge for the `ESP32_Flowmeter` client/topic. It is not a production ingestion path and only works when the device endpoint, account, region, certificate, and policy match this dev stack. See [terraform/production/README.md](../terraform/production/README.md) before provisioning devices.
 
-Current code and documentation changes are in the worktree and have not been committed. Review `git status` before making further changes.
+The dashboard, firmware interval, and earlier Terraform changes are committed and pushed on `Aggavant-2`. The current security tests, screenshot-aligned dashboard pages, SuperAdmin administration APIs/UI, organization preferences, Terraform resources/routes, and this handoff update are local, uncommitted changes; review `git status` before making further changes.

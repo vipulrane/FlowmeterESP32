@@ -20,16 +20,40 @@ resource "aws_iam_role_policy" "api_data" {
     Statement = [
       {
         Effect = "Allow"
-        Action = ["dynamodb:GetItem", "dynamodb:Query"]
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query",
+          "dynamodb:Scan"
+        ]
         Resource = [
           aws_dynamodb_table.devices.arn,
           "${aws_dynamodb_table.devices.arn}/index/*",
           aws_dynamodb_table.memberships.arn,
+          "${aws_dynamodb_table.memberships.arn}/index/*",
+          aws_dynamodb_table.companies.arn,
+          aws_dynamodb_table.preferences.arn
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = ["dynamodb:Query"]
+        Resource = [
           aws_dynamodb_table.summaries.arn,
           aws_dynamodb_table.alarms.arn
         ]
-      }
-      ,
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "cognito-idp:AdminAddUserToGroup",
+          "cognito-idp:AdminCreateUser",
+          "cognito-idp:AdminDisableUser",
+          "cognito-idp:AdminEnableUser",
+          "cognito-idp:AdminRemoveUserFromGroup"
+        ]
+        Resource = [aws_cognito_user_pool.users.arn]
+      },
       {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -60,6 +84,9 @@ resource "aws_lambda_function" "api" {
       MEMBERSHIPS_TABLE = aws_dynamodb_table.memberships.name
       TELEMETRY_TABLE   = aws_dynamodb_table.summaries.name
       ALARMS_TABLE      = aws_dynamodb_table.alarms.name
+      COMPANIES_TABLE   = aws_dynamodb_table.companies.name
+      PREFERENCES_TABLE = aws_dynamodb_table.preferences.name
+      USER_POOL_ID      = aws_cognito_user_pool.users.id
     }
   }
 
@@ -75,7 +102,7 @@ resource "aws_apigatewayv2_api" "http" {
 
   cors_configuration {
     allow_origins = var.dashboard_origins
-    allow_methods = ["GET", "OPTIONS"]
+    allow_methods = ["GET", "POST", "PUT", "PATCH", "OPTIONS"]
     allow_headers = ["authorization", "content-type"]
     max_age       = 300
   }
@@ -128,6 +155,70 @@ resource "aws_apigatewayv2_route" "history" {
 resource "aws_apigatewayv2_route" "alarms" {
   api_id             = aws_apigatewayv2_api.http.id
   route_key          = "GET /v1/devices/{deviceId}/alarms"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_companies" {
+  for_each = toset(["GET", "POST"])
+
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "${each.value} /v1/admin/companies"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_company_preferences" {
+  for_each = toset(["GET", "PUT"])
+
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "${each.value} /v1/admin/companies/{companyId}/preferences"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "company_preferences" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/companies/{companyId}/preferences"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_devices" {
+  for_each = toset(["GET", "POST"])
+
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "${each.value} /v1/admin/devices"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_device" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "PATCH /v1/admin/devices/{deviceId}"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_users" {
+  for_each = toset(["GET", "POST"])
+
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "${each.value} /v1/admin/users"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_user" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "PATCH /v1/admin/users/{userId}"
   target             = "integrations/${aws_apigatewayv2_integration.api.id}"
   authorization_type = "JWT"
   authorizer_id      = aws_apigatewayv2_authorizer.cognito.id

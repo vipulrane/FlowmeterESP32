@@ -16,6 +16,28 @@
   var deviceView = "cards";
   var selectedTrendDeviceId = "";
   var lastRefreshAt = 0;
+  var activePage = "dashboard";
+  var selectedHistoryDeviceId = "";
+  var historyRangeHours = 24;
+  var historyKind = "telemetry";
+  var historyRequestId = 0;
+  var historyLoading = false;
+  var historyError = "";
+  var historyResult = null;
+  var isSuperAdmin = false;
+  var adminCompanies = null;
+  var adminDevices = [];
+  var adminUsers = [];
+  var preferencesByCompany = new Map();
+  var adminError = "";
+  var adminLoading = false;
+  var editingDeviceId = "";
+  var organizationPreferences = { timezone: "Asia/Kolkata", dateLocale: "en-IN" };
+  var settingsLoading = false;
+  var settingsError = "";
+  var settingsNotice = "";
+  var dateLocale = "en-IN";
+  var timezone = "Asia/Kolkata";
   var verifierKey = "aggavant_pkce_verifier";
   var stateKey = "aggavant_oauth_state";
 
@@ -150,18 +172,27 @@
     if (refreshTimer) window.clearInterval(refreshTimer);
   }
 
-  async function apiRequest(path, retry) {
+  async function apiRequest(path, method, body, retry) {
+    if (typeof method === "boolean") {
+      retry = method;
+      method = "GET";
+    }
+    method = method || "GET";
     if (!accessToken || Date.now() > tokenExpiresAt - 30000) {
       await refreshAccessToken();
     }
 
+    var headers = { Authorization: "Bearer " + accessToken };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
     var response = await fetch(config.apiBaseUrl.replace(/\/$/, "") + path, {
-      headers: { Authorization: "Bearer " + accessToken }
+      method: method,
+      headers: headers,
+      body: body === undefined ? undefined : JSON.stringify(body)
     });
     if (response.status === 401 && retry !== false) {
       try {
         await refreshAccessToken();
-        return apiRequest(path, false);
+        return apiRequest(path, method, body, false);
       } catch (error) {
         clearSession();
         renderSignIn("Your session expired. Please sign in again.");
@@ -189,16 +220,34 @@
   function formatTime(epochMillis) {
     var value = Number(epochMillis);
     if (!Number.isFinite(value) || value <= 0) return "No recent reading";
-    return new Intl.DateTimeFormat("en-IN", {
+    return new Intl.DateTimeFormat(dateLocale, {
       dateStyle: "medium",
-      timeStyle: "medium"
+      timeStyle: "medium",
+      timeZone: timezone
     }).format(new Date(value));
+  }
+
+  function tokenClaims(token) {
+    try {
+      var payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+      payload += "=".repeat((4 - payload.length % 4) % 4);
+      var binary = atob(payload);
+      var bytes = Uint8Array.from(binary, function (character) { return character.charCodeAt(0); });
+      return JSON.parse(new TextDecoder().decode(bytes));
+    } catch (error) {
+      return {};
+    }
+  }
+
+  function tokenIsSuperAdmin(token) {
+    var groups = tokenClaims(token)["cognito:groups"];
+    return Array.isArray(groups) ? groups.indexOf("SuperAdmin") !== -1 : groups === "SuperAdmin";
   }
 
   function formatNumber(value, maximumFractionDigits) {
     var number = Number(value);
     if (!Number.isFinite(number)) return "—";
-    return new Intl.NumberFormat("en-IN", {
+    return new Intl.NumberFormat(dateLocale, {
       maximumFractionDigits: maximumFractionDigits
     }).format(number);
   }
@@ -441,6 +490,232 @@
     });
   }
 
+  function selectedHistoryDevice() {
+    return companyDevices().find(function (device) {
+      return String(device.deviceId || "") === selectedHistoryDeviceId;
+    });
+  }
+
+  function historyRange() {
+    var to = Date.now();
+    return {
+      from: to - historyRangeHours * 60 * 60 * 1000,
+      to: to
+    };
+  }
+
+  async function fetchHistoryRecords(deviceId, kind, from, to) {
+    var items = [];
+    var pageFrom = from;
+    var pages = 0;
+    var maxPages = 125;
+
+    while (pages < maxPages) {
+      var path = "/v1/devices/" + encodeURIComponent(deviceId) + "/" + kind +
+        "?from=" + encodeURIComponent(String(pageFrom)) + "&to=" + encodeURIComponent(String(to));
+      var response = await apiRequest(path);
+      if (Array.isArray(response.items)) items = items.concat(response.items);
+      pages += 1;
+      if (response.nextFrom == null) return items;
+
+      var nextFrom = Number(response.nextFrom);
+      if (!Number.isFinite(nextFrom) || nextFrom <= pageFrom || nextFrom > to) {
+        throw new Error("The history API returned an invalid pagination cursor.");
+      }
+      pageFrom = nextFrom;
+    }
+
+    throw new Error("This history range exceeds the safe page limit. Select a shorter range.");
+  }
+
+  async function loadHistory() {
+    var device = selectedHistoryDevice();
+    if (!device) {
+      historyError = "Select a flowmeter assigned to this company.";
+      historyResult = null;
+      render();
+      return;
+    }
+
+    var requestId = ++historyRequestId;
+    var range = historyRange();
+    var kind = activePage === "reports" ? historyKind : "telemetry";
+    historyLoading = true;
+    historyError = "";
+    historyResult = null;
+    render();
+
+    try {
+      var items = await fetchHistoryRecords(
+        selectedHistoryDeviceId, kind, range.from, range.to);
+      if (requestId !== historyRequestId) return;
+      historyResult = {
+        device: device,
+        kind: kind,
+        from: range.from,
+        to: range.to,
+        items: items
+      };
+    } catch (error) {
+      if (requestId !== historyRequestId) return;
+      historyError = error.message;
+    } finally {
+      if (requestId === historyRequestId) {
+        historyLoading = false;
+        render();
+      }
+    }
+  }
+
+  function historySeries(items) {
+    return items.map(function (item) {
+      return {
+        timestamp: Number(item.timestamp),
+        averageFlowRate: Number(item.avgFlowRate),
+        maximumFlowRate: Number(item.maxFlowRate)
+      };
+    }).filter(function (sample) {
+      return Number.isFinite(sample.timestamp) &&
+        Number.isFinite(sample.averageFlowRate);
+    });
+  }
+
+  function historyChart(device, items) {
+    var samples = historySeries(items);
+    if (samples.length < 2) {
+      return '<div class="empty-state">Not enough real readings in this range to draw a trend.</div>';
+    }
+
+    var stride = Math.max(1, Math.ceil(samples.length / 120));
+    var points = samples.filter(function (sample, index) {
+      return index % stride === 0 || index === samples.length - 1;
+    });
+    points = points.map(function (sample) {
+      if (!Number.isFinite(sample.maximumFlowRate)) {
+        sample.maximumFlowRate = sample.averageFlowRate;
+      }
+      return sample;
+    });
+    var values = [];
+    points.forEach(function (sample) {
+      values.push(sample.averageFlowRate, sample.maximumFlowRate);
+    });
+    var minimum = Math.min.apply(null, values);
+    var maximum = Math.max.apply(null, values);
+    var padding = (maximum - minimum) * 0.12 || Math.max(Math.abs(maximum) * 0.12, 1);
+    minimum -= padding;
+    maximum += padding;
+
+    var width = 720;
+    var height = 220;
+    var left = 52;
+    var right = 12;
+    var top = 12;
+    var bottom = 32;
+    var innerWidth = width - left - right;
+    var innerHeight = height - top - bottom;
+    var x = function (index) {
+      return left + index * (innerWidth / (points.length - 1));
+    };
+    var y = function (value) {
+      return top + innerHeight - ((value - minimum) / (maximum - minimum)) * innerHeight;
+    };
+    var averagePoints = points.map(function (sample, index) {
+      return x(index) + "," + y(sample.averageFlowRate);
+    }).join(" ");
+    var maximumPoints = points.map(function (sample, index) {
+      return x(index) + "," + y(sample.maximumFlowRate);
+    }).join(" ");
+    var grid = [0, 1, 2, 3, 4].map(function (index) {
+      var value = minimum + (maximum - minimum) * index / 4;
+      var lineY = top + innerHeight - innerHeight * index / 4;
+      return '<line class="chart-grid" x1="' + left + '" y1="' + lineY +
+        '" x2="' + (left + innerWidth) + '" y2="' + lineY + '"/>' +
+        '<text class="chart-label" x="3" y="' + (lineY + 3) + '">' +
+        escapeHtml(formatNumber(value, 1)) + "</text>";
+    }).join("");
+    var labels = [points[0], points[points.length - 1]].map(function (sample, index) {
+      var label = new Intl.DateTimeFormat("en-IN", {
+        day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"
+      }).format(new Date(sample.timestamp));
+      return '<text class="chart-label" x="' + (index === 0 ? left : left + innerWidth) +
+        '" y="' + (height - 5) + '" text-anchor="' + (index === 0 ? "start" : "end") +
+        '">' + escapeHtml(label) + "</text>";
+    }).join("");
+
+    return [
+      '<svg viewBox="0 0 ', width, " ", height, '" role="img" aria-label="Flow history for ',
+      escapeHtml(device.name || device.deviceId), '">', grid,
+      '<polyline class="chart-line secondary" points="', maximumPoints, '"/>',
+      '<polyline class="chart-line" points="', averagePoints, '"/>',
+      labels, "</svg>"
+    ].join("");
+  }
+
+  function historyMetrics(device, items) {
+    var samples = historySeries(items);
+    var average = samples.length ? samples.reduce(function (sum, sample) {
+      return sum + sample.averageFlowRate;
+    }, 0) / samples.length : NaN;
+    var peak = samples.length ? Math.max.apply(null, samples.map(function (sample) {
+      return Number.isFinite(sample.maximumFlowRate)
+        ? sample.maximumFlowRate : sample.averageFlowRate;
+    })) : NaN;
+    var deltasAreComplete = items.length > 0 && items.every(function (item) {
+      return item.dataQuality !== "legacy_single_sample" &&
+        Number.isFinite(Number(item.totalizerDelta)) &&
+        Number(item.totalizerDelta) >= 0;
+    });
+    var volume = deltasAreComplete ? items.reduce(function (sum, item) {
+      return sum + Number(item.totalizerDelta);
+    }, 0) : NaN;
+    var volumeUnit = items.find(function (item) { return item.volumeUnit; });
+    var volumeUnitLabel = volumeUnit ? volumeUnit.volumeUnit : "volume units";
+
+    return [
+      metricCard("◉", "Average flow rate", formatNumber(average, 2),
+        samples.length ? flowUnit(device) : "No flow data in this range", "teal"),
+      metricCard("⌁", "Peak flow", formatNumber(peak, 2),
+        samples.length ? flowUnit(device) : "No flow data in this range", "cyan"),
+      metricCard("◷", "Readings", formatNumber(items.length, 0),
+        "From authorized telemetry history", "blue"),
+      metricCard("▣", "Recorded volume", formatNumber(volume, 3),
+        Number.isFinite(volume) ? String(volumeUnitLabel) : "Volume deltas unavailable", "purple")
+    ].join("");
+  }
+
+  function csvValue(value) {
+    var text = String(value == null ? "" : value);
+    return '"' + text.replace(/"/g, '""') + '"';
+  }
+
+  function exportHistoryCsv() {
+    if (!historyResult) return;
+    var rows = historyResult.kind === "alarms"
+      ? [["timestamp", "alarmCode", "alarmValue", "sequence"]].concat(
+        historyResult.items.map(function (item) {
+          return [formatTime(item.timestamp), item.alarmCode, item.alarmValue, item.sequence];
+        }))
+      : [["timestamp", "averageFlowRate", "maxFlowRate", "totalizer", "totalizerDelta", "dataQuality"]].concat(
+        historyResult.items.map(function (item) {
+          return [
+            formatTime(item.timestamp), item.avgFlowRate, item.maxFlowRate,
+            item.totalizer, item.totalizerDelta, item.dataQuality
+          ];
+        }));
+    var csv = rows.map(function (row) {
+      return row.map(csvValue).join(",");
+    }).join("\r\n");
+    var blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = (historyResult.device.deviceId || "flowmeter") + "-" +
+      historyResult.kind + ".csv";
+    link.click();
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 0);
+  }
+
   function renderDeviceList() {
     var host = document.getElementById("device-list");
     if (!host) return;
@@ -479,7 +754,7 @@
     ].join("");
   }
 
-  function render() {
+  function renderDashboard() {
     var focusedSearch = document.activeElement && document.activeElement.id === "device-search";
     var searchPosition = focusedSearch ? document.activeElement.selectionStart : null;
     var list = companyDevices();
@@ -575,14 +850,408 @@
     }
   }
 
-  async function loadReadings() {
+  function pageHeadingMarkup(title, description, icon) {
+    return '<div class="page-heading"><div class="heading-title"><span class="heading-icon">' +
+      icon + "</span><div><h1>" + escapeHtml(title) + "</h1><p>" +
+      escapeHtml(description) + "</p></div></div></div>";
+  }
+
+  function historyDeviceOptions() {
+    return companyDevices().map(function (device) {
+      var id = String(device.deviceId || "");
+      return '<option value="' + escapeHtml(id) + '"' +
+        (id === selectedHistoryDeviceId ? " selected" : "") + ">" +
+        escapeHtml(device.name || id) + "</option>";
+    }).join("");
+  }
+
+  function historyControlsMarkup(includeKind) {
+    return '<div class="history-controls">' +
+      '<label>Flowmeter<select class="filter-select" id="history-device-select" aria-label="Select flowmeter">' +
+      historyDeviceOptions() + "</select></label>" +
+      (includeKind
+        ? '<label>Report type<select class="filter-select" id="history-kind-select">' +
+          '<option value="telemetry"' + (historyKind === "telemetry" ? " selected" : "") +
+          '>Flow readings</option><option value="alarms"' +
+          (historyKind === "alarms" ? " selected" : "") + '>Alarm events</option></select></label>'
+        : "") +
+      '<label>Period<select class="filter-select" id="history-range-select">' +
+      '<option value="24"' + (historyRangeHours === 24 ? " selected" : "") + '>Last 24 hours</option>' +
+      '<option value="168"' + (historyRangeHours === 168 ? " selected" : "") + '>Last 7 days</option>' +
+      "</select></label>" +
+      '<button class="button primary small" id="load-history-button" type="button">' +
+      (includeKind ? "Load report" : "Load analytics") + "</button>" +
+      "</div>";
+  }
+
+  function historyResultMarkup() {
+    if (historyLoading) {
+      return '<div class="empty-state" role="status">Loading authorized history… This may take a little while for a full 7-day range.</div>';
+    }
+    if (historyError) {
+      return '<div class="empty-state error-state" role="alert">' + escapeHtml(historyError) + "</div>";
+    }
+    if (!historyResult) {
+      return '<div class="empty-state">Choose a flowmeter and period, then load data from the authorized history API.</div>';
+    }
+    if (historyResult.items.length === 0) {
+      return '<div class="empty-state">The API returned no records for this device and period.</div>';
+    }
+    if (historyResult.kind === "telemetry") {
+      var rows = historyResult.items.slice(0, 100).map(function (item) {
+        return "<tr><td>" + escapeHtml(formatTime(item.timestamp)) + "</td><td>" +
+          escapeHtml(formatNumber(item.avgFlowRate, 2)) + "</td><td>" +
+          escapeHtml(formatNumber(item.maxFlowRate, 2)) + "</td><td>" +
+          escapeHtml(formatNumber(item.totalizer, 3)) + "</td><td>" +
+          escapeHtml(item.dataQuality || "—") + "</td></tr>";
+      }).join("");
+      return '<section class="stats-grid history-stats">' +
+        historyMetrics(historyResult.device, historyResult.items) + "</section>" +
+        '<article class="panel"><div class="panel-heading"><div class="panel-title">Flow trend · ' +
+        escapeHtml(flowUnit(historyResult.device)) + '</div><div class="legend"><span><i></i>Average</span>' +
+        '<span><i class="cyan"></i>Maximum</span></div></div>' +
+        '<div class="report-chart">' + historyChart(historyResult.device, historyResult.items) + "</div></article>" +
+        '<article class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Readings</div>' +
+        '<span class="refresh-summary">Showing ' + formatNumber(Math.min(100, historyResult.items.length), 0) +
+        " of " + formatNumber(historyResult.items.length, 0) + " records</span></div>" +
+        '<div class="table-wrap"><table class="data-table"><thead><tr><th>Timestamp</th><th>Average flow</th>' +
+        "<th>Peak flow</th><th>Totalizer</th><th>Data quality</th></tr></thead><tbody>" +
+        rows + "</tbody></table></div></article>";
+    }
+
+    var alarmRows = historyResult.items.slice(0, 100).map(function (item) {
+      return "<tr><td>" + escapeHtml(formatTime(item.timestamp)) + "</td><td>" +
+        escapeHtml(item.alarmCode || "—") + "</td><td>" +
+        escapeHtml(item.alarmValue == null ? "—" : item.alarmValue) + "</td><td>" +
+        escapeHtml(item.sequence == null ? "—" : item.sequence) + "</td></tr>";
+    }).join("");
+    return '<article class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Alarm events</div>' +
+      '<span class="refresh-summary">' + formatNumber(historyResult.items.length, 0) + " records</span></div>" +
+      '<div class="table-wrap"><table class="data-table"><thead><tr><th>Timestamp</th><th>Alarm code</th>' +
+      "<th>Value</th><th>Sequence</th></tr></thead><tbody>" + alarmRows +
+      "</tbody></table></div></article>";
+  }
+
+  function renderFlowmetersPage() {
+    ensureHistoryDevice();
+    app.innerHTML = [
+      pageHeadingMarkup("Flowmeters", "Live readings and connectivity for assigned devices", "◉"),
+      '<section class="panel device-overview"><div class="panel-heading">',
+      '<div class="panel-title">Device overview</div><div class="toolbar">',
+      '<label class="search-box"><span>⌕</span><input id="device-search" type="search" ' +
+        'placeholder="Search flowmeters..." value="' + escapeHtml(deviceSearch) + '"></label>',
+      '<select class="filter-select" id="device-status-filter" aria-label="Filter by device status">',
+      '<option value="all">All devices</option><option value="online">Online</option>',
+      '<option value="offline">No recent data</option></select>',
+      '<div class="view-toggle"><button class="button small ' +
+        (deviceView === "cards" ? "primary" : "") +
+        '" data-device-view="cards" type="button">▦ Cards</button>' +
+        '<button class="button small ' + (deviceView === "table" ? "primary" : "") +
+        '" data-device-view="table" type="button">☷ Table</button></div></div></div>',
+      '<div class="panel-body"><div id="device-list"></div></div></section>',
+      '<p class="production-note">Live status uses the latest authorized telemetry received within two minutes.</p>'
+    ].join("");
+    document.getElementById("device-status-filter").value = deviceStatusFilter;
+    renderDeviceList();
+  }
+
+  function renderAnalyticsPage() {
+    ensureHistoryDevice();
+    app.innerHTML = [
+      pageHeadingMarkup("Analytics", "On-demand flow history for one selected flowmeter", "▥"),
+      '<section class="panel history-panel"><div class="panel-heading"><div class="panel-title">',
+      "Historical analysis</div>", historyControlsMarkup(false), "</div>",
+      '<div class="panel-body history-results">', historyResultMarkup(), "</div></section>",
+      '<p class="production-note">History is limited to one selected device and seven days per request. Volume is shown only when real totalizer deltas are available.</p>'
+    ].join("");
+  }
+
+  function renderReportsPage() {
+    ensureHistoryDevice();
+    app.innerHTML = [
+      pageHeadingMarkup("Reports", "Generate a report from authorized device history", "▤"),
+      '<section class="panel history-panel"><div class="panel-heading"><div class="panel-title">',
+      "Report criteria</div>", historyControlsMarkup(true),
+      '<div class="view-toggle report-actions">',
+      '<button class="button small" id="export-history-button" type="button"' +
+        (historyResult ? "" : " disabled") + '>Export CSV</button>',
+      '<button class="button small" id="print-report-button" type="button"' +
+        (historyResult ? "" : " disabled") + '>Print / Save PDF</button></div></div>',
+      '<div class="panel-body history-results">', historyResultMarkup(), "</div></section>",
+      '<p class="production-note">Exports contain real API records for the selected device and period; no sample values are included.</p>'
+    ].join("");
+  }
+
+  function renderAdminDevicesPage() {
+    var companyId = companySelect.value;
+    var rows = adminDevices.map(function (device) {
+      var inactive = device.state === "inactive";
+      return "<tr><td><strong>" + escapeHtml(device.deviceId) + "</strong></td><td>" +
+        escapeHtml(device.name || "—") + "</td><td>" + escapeHtml(device.plant || "—") +
+        "</td><td>" + escapeHtml(device.model || "—") + "</td><td>" +
+        escapeHtml(inactive ? "Inactive" : "Active") + '</td><td><div class="table-actions">' +
+        '<button type="button" class="button small" data-edit-device="' +
+        escapeHtml(device.deviceId) + '">Edit</button><button type="button" class="button small" ' +
+        'data-device-state="' + (inactive ? "active" : "inactive") + '" data-device-id="' +
+        escapeHtml(device.deviceId) + '">' + (inactive ? "Reactivate" : "Deactivate") +
+        "</button></div></td></tr>";
+    }).join("");
+    var editing = adminDevices.find(function (device) {
+      return device.deviceId === editingDeviceId;
+    });
+    app.innerHTML = [
+      pageHeadingMarkup("Device Management", "Provision flowmeters and manage their registry status", "◷"),
+      adminError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
+      '<section class="admin-columns">',
+      '<form class="panel form-panel" data-admin-form="company"><h3>Add organization</h3>',
+      '<div class="form-field"><label for="company-id-input">Organization ID</label>',
+      '<input id="company-id-input" name="companyId" maxlength="80" required pattern="[A-Za-z0-9][A-Za-z0-9_\\x2d]*"></div>',
+      '<div class="form-field"><label for="company-name-input">Organization name</label>',
+      '<input id="company-name-input" name="companyName" maxlength="120" required></div>',
+      '<button class="button primary" type="submit">Add organization</button></form>',
+      '<form class="panel form-panel" data-admin-form="device"><h3>' +
+      (editing ? "Edit flowmeter" : "Add flowmeter") + "</h3>",
+      '<div class="form-field"><label for="device-id-input">Device ID</label><input id="device-id-input" ' +
+      'name="deviceId" maxlength="80" required pattern="[A-Za-z0-9][A-Za-z0-9_\\x2d]*" value="' +
+      escapeHtml(editing ? editing.deviceId : "") + '"' + (editing ? " disabled" : "") + "></div>",
+      '<div class="form-field"><label for="device-name-input">Name</label><input id="device-name-input" ' +
+      'name="name" maxlength="120" value="' + escapeHtml(editing ? editing.name || "" : "") + '"></div>',
+      '<div class="form-field"><label for="device-plant-input">Plant / location</label><input id="device-plant-input" ' +
+      'name="plant" maxlength="120" value="' + escapeHtml(editing ? editing.plant || "" : "") + '"></div>',
+      '<div class="form-field"><label for="device-model-input">Model</label><input id="device-model-input" ' +
+      'name="model" maxlength="80" value="' + escapeHtml(editing ? editing.model || "" : "") + '"></div>',
+      '<div class="form-field"><label for="device-unit-input">Flow unit label</label><input id="device-unit-input" ' +
+      'name="flowUnitLabel" maxlength="40" value="' +
+      escapeHtml(editing ? editing.flowUnitLabel || "" : "") + '"></div>',
+      '<div class="view-toggle"><button class="button primary" type="submit">' +
+      (editing ? "Save changes" : "Add flowmeter") + "</button>" +
+      (editing ? '<button class="button" type="button" data-cancel-device>Edit cancel</button>' : "") +
+      "</div></form></section>",
+      '<section class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Flowmeters · ' +
+      escapeHtml(companySelect.options[companySelect.selectedIndex]
+        ? companySelect.options[companySelect.selectedIndex].text : companyId || "No organization") +
+      '</div><span class="refresh-summary">' + (adminLoading ? "Loading…" : adminDevices.length + " records") +
+      '</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Device ID</th>' +
+      "<th>Name</th><th>Location</th><th>Model</th><th>State</th><th>Actions</th></tr></thead><tbody>" +
+      (rows || '<tr><td colspan="6">No flowmeters are registered for this organization.</td></tr>') +
+      "</tbody></table></div></section>",
+      '<p class="production-note">Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately. Deactivation preserves registry and history.</p>'
+    ].join("");
+  }
+
+  function renderAdminUsersPage() {
+    var options = adminDevices.filter(function (device) {
+      return device.state !== "inactive";
+    }).map(function (device) {
+      return '<option value="' + escapeHtml(device.deviceId) + '">' +
+        escapeHtml(device.name || device.deviceId) + " · " + escapeHtml(device.deviceId) + "</option>";
+    }).join("");
+    var rows = adminUsers.map(function (user) {
+      var assigned = Array.isArray(user.assignedDeviceIds)
+        ? user.assignedDeviceIds.join(", ")
+        : "*";
+      return '<tr><td><strong>' + escapeHtml(user.displayName || user.email || user.userId) +
+        "</strong><br>" + escapeHtml(user.email || user.userId) + "</td><td>" +
+        escapeHtml(user.userId) + '</td><td><form class="inline-user-form" data-user-form="' +
+        escapeHtml(user.userId) + '"><input type="hidden" name="companyId" value="' +
+        escapeHtml(companySelect.value) + '"><select name="role" aria-label="User role">' +
+        '<option value="Dealer"' + (user.role === "Dealer" ? " selected" : "") + '>Dealer</option>' +
+        '<option value="EndUser"' + (user.role !== "Dealer" ? " selected" : "") + '>End user</option>' +
+        '</select><select name="state" aria-label="User status"><option value="active"' +
+        (user.state !== "inactive" ? " selected" : "") + '>Active</option><option value="inactive"' +
+        (user.state === "inactive" ? " selected" : "") + '>Inactive</option></select>' +
+        '<input name="assignedDeviceIds" aria-label="Assigned device IDs" value="' +
+        escapeHtml(assigned) + '" placeholder="* for all or comma-separated IDs">' +
+        '<button class="button small" type="submit">Save</button></form></td></tr>';
+    }).join("");
+    app.innerHTML = [
+      pageHeadingMarkup("User Management", "Create accounts and maintain company and device access", "♙"),
+      adminError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
+      '<form class="panel form-panel admin-user-create" data-admin-form="user"><h3>Create user</h3>',
+      '<div class="form-field"><label for="user-name-input">Full name</label><input id="user-name-input" ' +
+      'name="displayName" maxlength="120" required></div>',
+      '<div class="form-field"><label for="user-email-input">Email address</label><input id="user-email-input" ' +
+      'name="email" type="email" maxlength="254" required></div>',
+      '<div class="form-field"><label for="user-role-input">Role</label><select id="user-role-input" name="role">' +
+      '<option value="Dealer">Dealer</option><option value="EndUser">End user</option></select></div>',
+      '<label class="assignment-all"><input id="user-all-devices" type="checkbox" checked> Access all flowmeters in this organization</label>',
+      '<div class="form-field"><label for="user-assigned-devices">Or select assigned flowmeters</label>',
+      '<select id="user-assigned-devices" name="assignedDeviceIds" multiple size="4" disabled>' +
+      (options || '<option disabled>No active flowmeters</option>') + '</select></div>',
+      '<button class="button primary" type="submit">Create user and send invitation</button></form>',
+      '<section class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Users · ' +
+      escapeHtml(companySelect.options[companySelect.selectedIndex]
+        ? companySelect.options[companySelect.selectedIndex].text : companySelect.value || "No organization") +
+      '</div><span class="refresh-summary">' + (adminLoading ? "Loading…" : adminUsers.length + " users") +
+      '</span></div><div class="table-wrap"><table class="data-table"><thead><tr>' +
+      "<th>User</th><th>Subject</th><th>Role, status and assignments</th></tr></thead><tbody>" +
+      (rows || '<tr><td colspan="3">No users are assigned to this organization.</td></tr>') +
+      "</tbody></table></div></section>",
+      '<p class="production-note">New Cognito users receive an invitation email. Deactivation disables sign-in without deleting the membership or history.</p>'
+    ].join("");
+  }
+
+  function renderSettingsPage() {
+    app.innerHTML = [
+      pageHeadingMarkup("Organization Settings", "Manage date and time display preferences for the selected organization", "⚙"),
+      settingsError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(settingsError) + "</p>" : "",
+      settingsNotice ? '<p class="settings-notice" role="status">' + escapeHtml(settingsNotice) + "</p>" : "",
+      '<section class="panel settings-form"><form data-admin-form="preferences"><h3>Display preferences</h3>',
+      '<div class="form-field"><label for="organization-timezone">Time zone</label>',
+      '<input id="organization-timezone" name="timezone" maxlength="64" required value="' +
+      escapeHtml(organizationPreferences.timezone) + '" placeholder="Asia/Kolkata">',
+      '<small>Use an IANA time zone such as Asia/Kolkata or America/Chicago.</small></div>',
+      '<div class="form-field"><label for="organization-locale">Date and number locale</label>',
+      '<select id="organization-locale" name="dateLocale"><option value="en-IN"' +
+      (organizationPreferences.dateLocale === "en-IN" ? " selected" : "") +
+      '>India (en-IN)</option><option value="en-US"' +
+      (organizationPreferences.dateLocale === "en-US" ? " selected" : "") +
+      '>United States (en-US)</option></select></div>',
+      '<button class="button primary" type="submit"' + (settingsLoading ? " disabled" : "") +
+      '>Save organization preferences</button></form></section>',
+      '<p class="production-note">These settings affect displayed timestamps and locale formatting; they do not change device measurements.</p>'
+    ].join("");
+  }
+
+  function showToast(message) {
+    var toast = document.getElementById("toast");
+    toast.textContent = message;
+    toast.classList.add("visible");
+    window.setTimeout(function () { toast.classList.remove("visible"); }, 2800);
+  }
+
+  async function loadAdminDevices() {
+    if (!companySelect.value) {
+      adminDevices = [];
+      adminError = "Select or create an organization first.";
+      renderAdminDevicesPage();
+      return;
+    }
+    adminLoading = true;
+    adminError = "";
+    renderAdminDevicesPage();
     try {
-      var result = await apiRequest("/v1/devices");
-      devices = Array.isArray(result.devices) ? result.devices : [];
-      var companies = Array.from(new Map(devices.map(function (device) {
-        return [device.companyId, device.companyName || device.companyId];
-      })).entries());
-      var selectedCompany = companySelect.value;
+      var response = await apiRequest(
+        "/v1/admin/devices?companyId=" + encodeURIComponent(companySelect.value));
+      adminDevices = Array.isArray(response.devices) ? response.devices : [];
+    } catch (error) {
+      adminError = error.message;
+    } finally {
+      adminLoading = false;
+      if (activePage === "devices") renderAdminDevicesPage();
+    }
+  }
+
+  async function loadAdminUsers() {
+    if (!companySelect.value) {
+      adminUsers = [];
+      adminDevices = [];
+      adminError = "Select or create an organization first.";
+      renderAdminUsersPage();
+      return;
+    }
+    adminLoading = true;
+    adminError = "";
+    renderAdminUsersPage();
+    try {
+      var companyId = encodeURIComponent(companySelect.value);
+      var responses = await Promise.all([
+        apiRequest("/v1/admin/users?companyId=" + companyId),
+        apiRequest("/v1/admin/devices?companyId=" + companyId)
+      ]);
+      adminUsers = Array.isArray(responses[0].users) ? responses[0].users : [];
+      adminDevices = Array.isArray(responses[1].devices) ? responses[1].devices : [];
+    } catch (error) {
+      adminError = error.message;
+    } finally {
+      adminLoading = false;
+      if (activePage === "users") renderAdminUsersPage();
+    }
+  }
+
+  async function loadOrganizationPreferences() {
+    if (!companySelect.value) {
+      settingsError = "Select or create an organization first.";
+      renderSettingsPage();
+      return;
+    }
+    settingsLoading = true;
+    settingsError = "";
+    settingsNotice = "";
+    renderSettingsPage();
+    try {
+      var response = await apiRequest(
+        "/v1/companies/" + encodeURIComponent(companySelect.value) + "/preferences");
+      organizationPreferences = response.preferences || organizationPreferences;
+      preferencesByCompany.set(companySelect.value, organizationPreferences);
+      dateLocale = organizationPreferences.dateLocale || "en-IN";
+      timezone = organizationPreferences.timezone || "Asia/Kolkata";
+    } catch (error) {
+      settingsError = error.message;
+    } finally {
+      settingsLoading = false;
+      if (activePage === "settings") renderSettingsPage();
+    }
+  }
+
+  function loadActiveAdminPage() {
+    if (!isSuperAdmin) return;
+    if (activePage === "devices") return loadAdminDevices();
+    if (activePage === "users") return loadAdminUsers();
+    if (activePage === "settings") return loadOrganizationPreferences();
+    return Promise.resolve();
+  }
+
+  function ensureHistoryDevice() {
+    var list = companyDevices();
+    if (!list.some(function (device) {
+      return String(device.deviceId || "") === selectedHistoryDeviceId;
+    })) {
+      selectedHistoryDeviceId = list.length ? String(list[0].deviceId || "") : "";
+      historyResult = null;
+    }
+  }
+
+  function render() {
+    document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
+      item.classList.toggle("active", item.dataset.page === activePage);
+    });
+    if (activePage === "flowmeters") {
+      renderFlowmetersPage();
+    } else if (activePage === "analytics") {
+      renderAnalyticsPage();
+    } else if (activePage === "reports") {
+      renderReportsPage();
+    } else if (activePage === "devices") {
+      renderAdminDevicesPage();
+    } else if (activePage === "users") {
+      renderAdminUsersPage();
+    } else if (activePage === "settings") {
+      renderSettingsPage();
+    } else {
+      renderDashboard();
+    }
+  }
+
+  async function loadReadings(preferredCompanyId) {
+    try {
+      var companies;
+      if (isSuperAdmin) {
+        if (!adminCompanies) {
+          var companyResult = await apiRequest("/v1/admin/companies");
+          adminCompanies = Array.isArray(companyResult.companies) ? companyResult.companies : [];
+        }
+        companies = adminCompanies.map(function (company) {
+          return [company.companyId, company.companyName || company.companyId];
+        });
+      } else {
+        var result = await apiRequest("/v1/devices");
+        devices = Array.isArray(result.devices) ? result.devices : [];
+        companies = Array.from(new Map(devices.map(function (device) {
+          return [device.companyId, device.companyName || device.companyId];
+        })).entries());
+      }
+      var selectedCompany = preferredCompanyId || companySelect.value;
       companySelect.innerHTML = companies.map(function (company) {
         return '<option value="' + escapeHtml(company[0]) + '">' + escapeHtml(company[1]) + "</option>";
       }).join("");
@@ -595,6 +1264,27 @@
       }
       companySelect.disabled = companies.length < 2;
 
+      if (companySelect.value) {
+        var cachedPreferences = preferencesByCompany.get(companySelect.value);
+        if (!cachedPreferences) {
+          var preferenceResponse = await apiRequest(
+            (isSuperAdmin ? "/v1/admin/companies/" : "/v1/companies/") +
+            encodeURIComponent(companySelect.value) + "/preferences");
+          cachedPreferences = preferenceResponse.preferences || organizationPreferences;
+          preferencesByCompany.set(companySelect.value, cachedPreferences);
+        }
+        organizationPreferences = cachedPreferences;
+        dateLocale = organizationPreferences.dateLocale || "en-IN";
+        timezone = organizationPreferences.timezone || "Asia/Kolkata";
+      }
+
+      if (isSuperAdmin && companySelect.value) {
+        var adminDeviceResult = await apiRequest(
+          "/v1/admin/devices?companyId=" + encodeURIComponent(companySelect.value));
+        devices = Array.isArray(adminDeviceResult.devices)
+          ? adminDeviceResult.devices.filter(function (device) { return device.state !== "inactive"; })
+          : [];
+      }
       var nextReadings = new Map();
       await Promise.all(devices.map(async function (device) {
         var id = String(device.deviceId || "");
@@ -609,7 +1299,7 @@
       recordTrendSamples(nextReadings);
       latestByDevice = nextReadings;
       lastRefreshAt = Date.now();
-      render();
+      if (["devices", "users", "settings"].indexOf(activePage) === -1) render();
       document.querySelector(".live-status").innerHTML = "<i></i>Connected";
     } catch (error) {
       console.error("Dashboard data request failed:", error);
@@ -621,6 +1311,127 @@
         "<p>" + escapeHtml(error.message) + '</p><button class="button primary" id="retry-button">Retry</button></section>';
       document.getElementById("retry-button").addEventListener("click", loadReadings);
       document.querySelector(".live-status").innerHTML = "<i></i>API unavailable";
+    }
+  }
+
+  async function handleAdminFormSubmission(form) {
+    var formType = form.dataset.adminForm;
+    var values = new FormData(form);
+    adminError = "";
+    try {
+      if (formType === "company") {
+        var companyResponse = await apiRequest("/v1/admin/companies", "POST", {
+          companyId: values.get("companyId"),
+          companyName: values.get("companyName")
+        });
+        adminCompanies = null;
+        await loadReadings(companyResponse.company.companyId);
+        await loadActiveAdminPage();
+        showToast("Organization created.");
+        return;
+      }
+      if (formType === "device") {
+        var deviceBody = {
+          name: values.get("name"),
+          plant: values.get("plant"),
+          model: values.get("model"),
+          flowUnitLabel: values.get("flowUnitLabel")
+        };
+        if (editingDeviceId) {
+          await apiRequest("/v1/admin/devices/" + encodeURIComponent(editingDeviceId), "PATCH", deviceBody);
+          editingDeviceId = "";
+          showToast("Flowmeter updated.");
+        } else {
+          deviceBody.deviceId = values.get("deviceId");
+          deviceBody.companyId = companySelect.value;
+          await apiRequest("/v1/admin/devices", "POST", deviceBody);
+          showToast("Flowmeter added.");
+        }
+        await loadReadings();
+        if (activePage === "devices") await loadAdminDevices();
+        return;
+      }
+      if (formType === "user") {
+        var assignment = { companyId: companySelect.value };
+        if (!document.getElementById("user-all-devices").checked) {
+          var selectedIds = Array.from(form.querySelectorAll(
+            "#user-assigned-devices option:checked")).map(function (option) { return option.value; });
+          if (selectedIds.length === 0) {
+            throw new Error("Select at least one flowmeter or enable access to all flowmeters.");
+          }
+          assignment.assignedDeviceIds = selectedIds;
+        }
+        await apiRequest("/v1/admin/users", "POST", {
+          companyId: assignment.companyId,
+          email: values.get("email"),
+          displayName: values.get("displayName"),
+          role: values.get("role"),
+          assignedDeviceIds: assignment.assignedDeviceIds
+        });
+        showToast("User invitation sent.");
+        await loadAdminUsers();
+        return;
+      }
+      if (formType === "preferences") {
+        var preferenceResponse = await apiRequest(
+          "/v1/admin/companies/" + encodeURIComponent(companySelect.value) + "/preferences",
+          "PUT",
+          { timezone: values.get("timezone"), dateLocale: values.get("dateLocale") });
+        organizationPreferences = preferenceResponse.preferences;
+        preferencesByCompany.set(companySelect.value, organizationPreferences);
+        dateLocale = organizationPreferences.dateLocale;
+        timezone = organizationPreferences.timezone;
+        settingsNotice = "Organization preferences saved.";
+        renderSettingsPage();
+        return;
+      }
+    } catch (error) {
+      if (formType === "preferences") {
+        settingsError = error.message;
+        settingsNotice = "";
+        renderSettingsPage();
+      } else {
+        adminError = error.message;
+        if (formType === "device") renderAdminDevicesPage();
+        else if (formType === "user") renderAdminUsersPage();
+        else renderAdminDevicesPage();
+      }
+    }
+  }
+
+  async function handleUserUpdate(form) {
+    var values = new FormData(form);
+    var assignedText = String(values.get("assignedDeviceIds") || "").trim();
+    var payload = {
+      companyId: values.get("companyId"),
+      role: values.get("role"),
+      state: values.get("state")
+    };
+    if (assignedText !== "*") {
+      payload.assignedDeviceIds = assignedText
+        ? assignedText.split(",").map(function (id) { return id.trim(); }).filter(Boolean)
+        : [];
+    }
+    try {
+      await apiRequest("/v1/admin/users/" + encodeURIComponent(form.dataset.userForm), "PATCH", payload);
+      showToast("User access updated.");
+      await loadAdminUsers();
+    } catch (error) {
+      adminError = error.message;
+      renderAdminUsersPage();
+    }
+  }
+
+  async function updateDeviceState(deviceId, state) {
+    try {
+      await apiRequest("/v1/admin/devices/" + encodeURIComponent(deviceId), "PATCH", { state: state });
+      if (editingDeviceId === deviceId && state === "inactive") editingDeviceId = "";
+      showToast(state === "inactive" ? "Flowmeter deactivated." : "Flowmeter reactivated.");
+      await loadReadings();
+      if (activePage === "devices") await loadAdminDevices();
+    } catch (error) {
+      adminError = error.message;
+      renderAdminDevicesPage();
     }
   }
 
@@ -641,31 +1452,72 @@
     document.querySelector(".live-status").innerHTML = "<i></i>Sign in required";
     document.getElementById("notification-button").hidden = true;
     function updateClock() {
-      document.getElementById("current-time").textContent = new Intl.DateTimeFormat("en-IN", {
-        day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"
+      document.getElementById("current-time").textContent = new Intl.DateTimeFormat(dateLocale, {
+        day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+        timeZone: timezone
       }).format(new Date());
     }
     updateClock();
     window.setInterval(updateClock, 60000);
     document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
-      if (item.dataset.page !== "dashboard" && item.dataset.page !== "flowmeters") {
-        item.disabled = true;
-        item.title = "This feature will be enabled after its API is implemented.";
-      }
+      item.addEventListener("click", function () {
+        if (item.disabled || item.hidden) return;
+        activePage = item.dataset.page;
+        if (activePage === "analytics") historyKind = "telemetry";
+        historyResult = null;
+        historyError = "";
+        adminError = "";
+        render();
+        loadActiveAdminPage();
+        document.getElementById("sidebar").classList.remove("open");
+      });
     });
     document.getElementById("profile-button").addEventListener("click", signOut);
     document.getElementById("menu-button").addEventListener("click", function () {
       document.getElementById("sidebar").classList.toggle("open");
     });
-    companySelect.addEventListener("change", render);
+    companySelect.addEventListener("change", async function () {
+      historyResult = null;
+      historyError = "";
+      settingsError = "";
+      settingsNotice = "";
+      await loadReadings();
+      await loadActiveAdminPage();
+    });
     app.addEventListener("click", function (event) {
-      var target = event.target.closest("#refresh-button, [data-device-view]");
+      var target = event.target.closest(
+        "#refresh-button, [data-device-view], #load-history-button, #export-history-button, #print-report-button, " +
+        "[data-edit-device], [data-device-state], [data-cancel-device]");
       if (!target) return;
       if (target.id === "refresh-button") {
         loadReadings();
+      } else if (target.id === "load-history-button") {
+        loadHistory();
+      } else if (target.id === "export-history-button") {
+        exportHistoryCsv();
+      } else if (target.id === "print-report-button") {
+        window.print();
+      } else if (target.hasAttribute("data-edit-device")) {
+        editingDeviceId = target.getAttribute("data-edit-device");
+        renderAdminDevicesPage();
+      } else if (target.hasAttribute("data-device-state")) {
+        updateDeviceState(target.getAttribute("data-device-id"), target.getAttribute("data-device-state"));
+      } else if (target.hasAttribute("data-cancel-device")) {
+        editingDeviceId = "";
+        renderAdminDevicesPage();
       } else {
         deviceView = target.getAttribute("data-device-view");
         render();
+      }
+    });
+    app.addEventListener("submit", function (event) {
+      var form = event.target;
+      if (form.matches("[data-admin-form]")) {
+        event.preventDefault();
+        handleAdminFormSubmission(form);
+      } else if (form.matches("[data-user-form]")) {
+        event.preventDefault();
+        handleUserUpdate(form);
       }
     });
     app.addEventListener("input", function (event) {
@@ -680,6 +1532,23 @@
       } else if (event.target.id === "trend-device-select") {
         selectedTrendDeviceId = event.target.value;
         render();
+      } else if (event.target.id === "history-device-select") {
+        selectedHistoryDeviceId = event.target.value;
+        historyResult = null;
+        historyError = "";
+        render();
+      } else if (event.target.id === "history-range-select") {
+        historyRangeHours = Number(event.target.value);
+        historyResult = null;
+        historyError = "";
+        render();
+      } else if (event.target.id === "history-kind-select") {
+        historyKind = event.target.value;
+        historyResult = null;
+        historyError = "";
+        render();
+      } else if (event.target.id === "user-all-devices") {
+        document.getElementById("user-assigned-devices").disabled = event.target.checked;
       }
     });
 
@@ -708,6 +1577,21 @@
       renderSignIn();
       return;
     }
+
+    try {
+      if (!accessToken) await refreshAccessToken();
+    } catch (error) {
+      clearSession();
+      renderSignIn(error.message);
+      return;
+    }
+    isSuperAdmin = tokenIsSuperAdmin(accessToken);
+    document.getElementById("profile-role").textContent = isSuperAdmin ? "SuperAdmin · Sign out" : "User · Sign out";
+    document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
+      var isAdminPage = ["devices", "users", "settings"].indexOf(item.dataset.page) !== -1;
+      item.hidden = isAdminPage && !isSuperAdmin;
+      item.disabled = isAdminPage && !isSuperAdmin;
+    });
 
     await loadReadings();
     refreshTimer = window.setInterval(loadReadings, 10000);

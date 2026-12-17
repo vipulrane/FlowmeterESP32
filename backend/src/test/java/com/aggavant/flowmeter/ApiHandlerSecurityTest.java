@@ -1,0 +1,410 @@
+package com.aggavant.flowmeter;
+
+import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent;
+import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent.RequestContext;
+import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent.RequestContext.Authorizer;
+import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent.RequestContext.Authorizer.JWT;
+import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent.RequestContext.Http;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.services.cognitoidentityprovider.CognitoIdentityProviderClient;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUserToGroupRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUserToGroupResponse;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreateUserRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreateUserResponse;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AttributeType;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.UserType;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
+import software.amazon.awssdk.services.dynamodb.model.GetItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.GetItemResponse;
+import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.PutItemResponse;
+import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
+import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
+
+import java.lang.reflect.Proxy;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ApiHandlerSecurityTest {
+    @Test
+    void requestWithoutAuthorizerContextIsRejectedBeforeDatabaseAccess() {
+        AtomicBoolean databaseCalled = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    databaseCalled.set(true);
+                    throw new AssertionError("Database must not be queried before authentication");
+                });
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+
+        APIGatewayV2HTTPEvent event = APIGatewayV2HTTPEvent.builder()
+                .withRawPath("/v1/devices")
+                .build();
+
+        assertEquals(401, handler.handleRequest(event, null).getStatusCode());
+        assertFalse(databaseCalled.get());
+    }
+
+    @Test
+    void deviceInAnotherCompanyIsForbiddenBeforeTelemetryQuery() {
+        AtomicBoolean telemetryQueried = new AtomicBoolean();
+        DynamoDbClient dynamo = accessTestDynamo(null, telemetryQueried);
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+
+        var response = handler.handleRequest(authorizedGet("user-1", "/v1/devices/meter-1/latest"), null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(telemetryQueried.get());
+    }
+
+    @Test
+    void deviceOutsideAssignedListIsForbiddenBeforeTelemetryQuery() {
+        Map<String, AttributeValue> membership = Map.of(
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "assignedDeviceIds", AttributeValue.builder().ss("meter-2").build());
+        AtomicBoolean telemetryQueried = new AtomicBoolean();
+        DynamoDbClient dynamo = accessTestDynamo(membership, telemetryQueried);
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+
+        var response = handler.handleRequest(authorizedGet("user-1", "/v1/devices/meter-1/latest"), null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(telemetryQueried.get());
+    }
+
+    @Test
+    void inactiveDeviceIsForbiddenBeforeTelemetryQuery() {
+        AtomicBoolean telemetryQueried = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build(),
+                                "state", AttributeValue.builder().s("inactive").build())).build();
+                    }
+                    if ("query".equals(method.getName())) {
+                        telemetryQueried.set(true);
+                        return QueryResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+
+        var response = handler.handleRequest(
+                authorizedGet("user-1", "/v1/devices/meter-1/latest"), null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(telemetryQueried.get());
+    }
+
+    @Test
+    void inactiveMembershipIsForbiddenBeforeTelemetryQuery() {
+        Map<String, AttributeValue> membership = Map.of(
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "state", AttributeValue.builder().s("inactive").build());
+        AtomicBoolean telemetryQueried = new AtomicBoolean();
+        DynamoDbClient dynamo = accessTestDynamo(membership, telemetryQueried);
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+
+        var response = handler.handleRequest(
+                authorizedGet("user-1", "/v1/devices/meter-1/latest"), null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(telemetryQueried.get());
+    }
+
+    @Test
+    void publicDeviceResponseExcludesInternalAndSecretFields() {
+        Map<String, AttributeValue> item = Map.of(
+                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "name", AttributeValue.builder().s("Line 1").build(),
+                "certificatePem", AttributeValue.builder().s("private-certificate").build(),
+                "wifiPassword", AttributeValue.builder().s("private-password").build(),
+                "internalRecord", AttributeValue.builder().s("internal").build());
+
+        Map<String, Object> response = ApiHandler.toPublicDeviceMap(item);
+
+        assertEquals(Map.of(
+                "deviceId", "meter-1",
+                "companyId", "company-1",
+                "name", "Line 1"), response);
+    }
+
+    @Test
+    void assignedDeviceRestrictionAcceptsStringSetsAndLists() {
+        AttributeValue setRestriction = AttributeValue.builder().ss("meter-1", "meter-2").build();
+        AttributeValue listRestriction = AttributeValue.builder().l(
+                AttributeValue.builder().s("meter-1").build(),
+                AttributeValue.builder().s(" ").build(),
+                AttributeValue.builder().s("meter-2").build()).build();
+
+        assertEquals(Set.of("meter-1", "meter-2"), ApiHandler.assignedDeviceIds(setRestriction));
+        assertEquals(Set.of("meter-1", "meter-2"), ApiHandler.assignedDeviceIds(listRestriction));
+    }
+
+    @Test
+    void malformedAssignedDeviceRestrictionFailsClosed() {
+        AttributeValue malformedRestriction = AttributeValue.builder().s("meter-1").build();
+
+        Set<String> assignedIds = ApiHandler.assignedDeviceIds(malformedRestriction);
+
+        assertTrue(assignedIds.isEmpty());
+        assertFalse(TenantScope.allowsDevice(assignedIds, "meter-1"));
+    }
+
+    @Test
+    void nonSuperAdminCannotAccessAdministrativeRoutesBeforeDatabaseAccess() {
+        AtomicBoolean databaseCalled = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    databaseCalled.set(true);
+                    throw new AssertionError("Administrative access must be checked before database access");
+                });
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+
+        var response = handler.handleRequest(
+                authorizedGet("user-1", "/v1/admin/companies"), null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(databaseCalled.get());
+    }
+
+    @Test
+    void superAdminCanCreateCompanyWithOnlyValidatedPublicFields() {
+        AtomicReference<PutItemRequest> written = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("putItem".equals(method.getName())) {
+                        written.set((PutItemRequest) arguments[0]);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/companies", "POST",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"companyId\":\"company-1\",\"companyName\":\"Company One\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(201, response.getStatusCode());
+        assertEquals("company-1", written.get().item().get("companyId").s());
+        assertEquals("active", written.get().item().get("state").s());
+        assertEquals("attribute_not_exists(companyId)", written.get().conditionExpression());
+    }
+
+    @Test
+    void superAdminCanCreateDeviceOnlyForAnExistingCompany() {
+        AtomicReference<PutItemRequest> written = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "companyId", AttributeValue.builder().s("company-1").build(),
+                                "companyName", AttributeValue.builder().s("Company One").build())).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        written.set((PutItemRequest) arguments[0]);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/devices", "POST",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"deviceId\":\"meter-1\",\"companyId\":\"company-1\",\"name\":\"Line 1\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(201, response.getStatusCode());
+        assertEquals("devices", written.get().tableName());
+        assertEquals("company-1", written.get().item().get("companyId").s());
+        assertEquals("active", written.get().item().get("state").s());
+        assertEquals("attribute_not_exists(deviceId)", written.get().conditionExpression());
+    }
+
+    @Test
+    void superAdminUserProvisioningCreatesScopedMembershipAndCognitoGroup() {
+        AtomicReference<PutItemRequest> written = new AtomicReference<>();
+        AtomicReference<AdminCreateUserRequest> cognitoCreate = new AtomicReference<>();
+        AtomicReference<AdminAddUserToGroupRequest> cognitoGroup = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "companyId", AttributeValue.builder().s("company-1").build())).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        written.set((PutItemRequest) arguments[0]);
+                        return PutItemResponse.builder().build();
+                    }
+                    if ("query".equals(method.getName())) {
+                        return QueryResponse.builder().items(List.of(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build()))).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        CognitoIdentityProviderClient cognito = (CognitoIdentityProviderClient) Proxy.newProxyInstance(
+                CognitoIdentityProviderClient.class.getClassLoader(),
+                new Class<?>[] { CognitoIdentityProviderClient.class },
+                (proxy, method, arguments) -> {
+                    if ("adminCreateUser".equals(method.getName())) {
+                        cognitoCreate.set((AdminCreateUserRequest) arguments[0]);
+                        return AdminCreateUserResponse.builder().user(UserType.builder()
+                                .attributes(AttributeType.builder().name("sub").value("user-2").build())
+                                .build()).build();
+                    }
+                    if ("adminAddUserToGroup".equals(method.getName())) {
+                        cognitoGroup.set((AdminAddUserToGroupRequest) arguments[0]);
+                        return AdminAddUserToGroupResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected Cognito operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, cognito, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/users", "POST",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"companyId\":\"company-1\",\"email\":\"operator@example.com\","
+                        + "\"displayName\":\"Operator\",\"role\":\"EndUser\","
+                        + "\"assignedDeviceIds\":[\"meter-1\"]}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(201, response.getStatusCode());
+        assertEquals("operator@example.com", cognitoCreate.get().username());
+        assertEquals("EndUser", cognitoGroup.get().groupName());
+        assertEquals("user-2", written.get().item().get("userId").s());
+        assertEquals("company-1", written.get().item().get("companyId").s());
+        assertEquals(Set.of("meter-1"), Set.copyOf(written.get().item().get("assignedDeviceIds").ss()));
+    }
+
+    @Test
+    void invalidOrganizationTimezoneIsRejected() {
+        AtomicBoolean preferenceWritten = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        GetItemRequest request = (GetItemRequest) arguments[0];
+                        return GetItemResponse.builder().item("companies".equals(request.tableName())
+                                ? Map.of("companyId", AttributeValue.builder().s("company-1").build())
+                                : Map.of()).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        preferenceWritten.set(true);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/companies/company-1/preferences", "PUT",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"timezone\":\"Not/AZone\",\"dateLocale\":\"en-IN\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(400, response.getStatusCode());
+        assertFalse(preferenceWritten.get());
+    }
+
+    @Test
+    void organizationPreferencesAreNotReadableAcrossCompanyBoundaries() {
+        AtomicBoolean preferencesQueried = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("query".equals(method.getName())) {
+                        return QueryResponse.builder().items(List.of()).build();
+                    }
+                    if ("getItem".equals(method.getName())) {
+                        GetItemRequest request = (GetItemRequest) arguments[0];
+                        if ("preferences".equals(request.tableName())) preferencesQueried.set(true);
+                        return GetItemResponse.builder().item(Map.of()).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+
+        var response = handler.handleRequest(
+                authorizedGet("user-1", "/v1/companies/company-2/preferences"), null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(preferencesQueried.get());
+    }
+
+    private static DynamoDbClient accessTestDynamo(
+            Map<String, AttributeValue> membership, AtomicBoolean telemetryQueried) {
+        return (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build())).build();
+                    }
+                    if ("query".equals(method.getName())) {
+                        QueryRequest request = (QueryRequest) arguments[0];
+                        if ("memberships".equals(request.tableName())) {
+                            List<Map<String, AttributeValue>> items =
+                                    membership == null ? List.of() : List.of(membership);
+                            return QueryResponse.builder().items(items).build();
+                        }
+                        telemetryQueried.set(true);
+                        return QueryResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+    }
+
+    private static APIGatewayV2HTTPEvent authorizedGet(String userId, String path) {
+        return authorizedRequest(userId, path, "GET", Map.of(), null);
+    }
+
+    private static APIGatewayV2HTTPEvent authorizedRequest(
+            String userId, String path, String method, Map<String, String> additionalClaims, String body) {
+        Map<String, String> claims = new java.util.HashMap<>(additionalClaims);
+        claims.put("sub", userId);
+        JWT jwt = JWT.builder().withClaims(claims).build();
+        Authorizer authorizer = Authorizer.builder().withJwt(jwt).build();
+        Http http = Http.builder().withMethod(method).withPath(path).build();
+        RequestContext context = RequestContext.builder().withAuthorizer(authorizer).withHttp(http).build();
+        return APIGatewayV2HTTPEvent.builder()
+                .withRawPath(path)
+                .withRequestContext(context)
+                .withBody(body)
+                .build();
+    }
+}
