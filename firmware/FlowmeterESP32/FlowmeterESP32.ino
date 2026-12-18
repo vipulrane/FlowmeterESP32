@@ -91,15 +91,16 @@ void publishPendingSummary(uint64_t eventTimeMs)
     {
         return;
     }
-    if (summary.pendingEventTimeMs == 0)
+    summary.pendingEventTimeMs = eventTimeMs;
+    if (summary.pendingSequence == 0)
     {
-        summary.pendingEventTimeMs = eventTimeMs;
         summary.pendingSequence = nextTelemetrySequence++;
     }
 
     TelemetrySummary payload{
         summary.pendingEventTimeMs,
         summary.periodStartMs,
+        flowData.flowRate,
         summary.flowSum / summary.sampleCount,
         summary.minimumFlow,
         summary.maximumFlow,

@@ -183,6 +183,17 @@ button { cursor: pointer; }
 .device-grid { display: grid; gap: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .device-card { border: 1px solid #e0e8f4; border-radius: 9px; box-shadow: 0 1px 3px rgba(28, 62, 112, .06); min-width: 0; padding: 9px; }
 .device-card-head { align-items: center; display: flex; gap: 6px; justify-content: space-between; }
+.device-connection-group { align-items: center; display: inline-flex; flex: 0 0 auto; gap: 5px; }
+.connection-mark { align-items: center; color: #3876a8; display: inline-flex; font-size: 9px; gap: 2px; white-space: nowrap; }
+.connection-mark svg { fill: none; height: 13px; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; width: 13px; }
+.connection-mark svg circle { fill: currentColor; stroke: none; }
+.connection-mark.offline { color: #8793a7; }
+.signal-meter { height: 15px; width: 24px; }
+.signal-bar { fill: #d7dee8; }
+.signal-meter.good .signal-bar.active { fill: #17aa60; }
+.signal-meter.medium .signal-bar.active { fill: #d69a16; }
+.signal-meter.weak .signal-bar.active { fill: #e25555; }
+.signal-meter.stale .signal-bar.active { fill: #9aa6b8; }
 .device-id { color: #18376f; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .status-pill { align-items: center; background: #e8f9ef; border-radius: 20px; color: #0baf56; display: inline-flex; font-size: 9px; font-weight: 600; gap: 4px; padding: 3px 7px; white-space: nowrap; }
 .status-pill::before { background: currentColor; border-radius: 50%; content: ""; height: 6px; width: 6px; }
@@ -194,6 +205,13 @@ button { cursor: pointer; }
 .reading-value { color: #0965e2; font-size: 20px; font-weight: 700; letter-spacing: -.7px; line-height: 1.1; }
 .reading-value small { display: block; font-size: 10px; letter-spacing: 0; }
 .mini-chart { height: 31px; width: 76px; }
+.mini-wave { border-radius: 6px; display: block; height: 31px; overflow: hidden; width: 76px; }
+.mini-wave-water { fill: #d8f3ff; }
+.mini-wave-track { transform-box: fill-box; }
+.mini-wave-track path { transform-box: fill-box; }
+.mini-wave-track-back { animation: mini-wave-drift 6s linear infinite; fill: #49b5e8; opacity: .8; }
+.mini-wave-track-front { animation: mini-wave-drift 4s linear infinite; fill: #087fd2; opacity: .88; }
+@keyframes mini-wave-drift { to { transform: translateX(-76px); } }
 .device-meta { border-top: 1px solid #eff2f8; display: flex; justify-content: space-between; padding-top: 6px; }
 .device-meta span { color: #7282a0; display: block; font-size: 9px; }
 .device-meta strong { color: #233d73; display: block; font-size: 10px; margin-top: 2px; }
@@ -222,7 +240,7 @@ button { cursor: pointer; }
 .chart-area.secondary { fill: url(#chartFillCyan); }
 .chart-dot { fill: #1473ef; stroke: white; stroke-width: 2; }
 .status-content { align-items: center; display: flex; gap: 20px; justify-content: center; min-height: 165px; padding: 12px; }
-.donut { align-items: center; background: conic-gradient(#20bf67 0 var(--online-share, 91.7%), #fa454f var(--online-share, 91.7%) var(--offline-end, 100%), #ffa000 var(--offline-end, 100%) 100%); border-radius: 50%; display: flex; height: 126px; justify-content: center; position: relative; width: 126px; }
+.donut { align-items: center; background: conic-gradient(#20bf67 0deg var(--online-angle, 330deg), #fa454f var(--online-angle, 330deg) 360deg); border-radius: 50%; display: flex; height: 126px; justify-content: center; position: relative; width: 126px; }
 .donut::after { background: white; border-radius: 50%; content: ""; height: 83px; position: absolute; width: 83px; }
 .donut-label { color: #18336f; font-size: 21px; font-weight: 700; line-height: 1.05; position: relative; text-align: center; z-index: 1; }
 .donut-label small { display: block; font-size: 10px; font-weight: 500; margin-top: 4px; }
@@ -379,6 +397,9 @@ button { cursor: pointer; }
 .device-overview .panel-heading { flex-wrap: wrap; gap: 8px; }
 .device-overview .toolbar { flex-wrap: wrap; justify-content: flex-end; }
 .mini-chart-empty { color: var(--muted); display: inline-block; font-size: 9px; text-align: center; width: 76px; }
+@media (prefers-reduced-motion: reduce) {
+  .mini-wave-track { animation: none; }
+}
 .notification-button[hidden] { display: none; }
 .history-panel { margin-top: 11px; }
 .history-panel > .panel-heading { align-items: flex-end; flex-wrap: wrap; gap: 10px; }

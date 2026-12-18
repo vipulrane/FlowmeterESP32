@@ -10,6 +10,7 @@
 #include "FlowmeterData.h"
 #include "DeviceConfig.h"
 #include "ModbusManager.h"
+#include "GsmManager.h"
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -266,8 +267,6 @@ void initAwsMqtt()
     connectAWS();
 }
 
-#include "GsmManager.h"
-
 /** Returns true when the PubSubClient MQTT session is connected. */
 bool isAwsMqttConnected()
 {
@@ -307,17 +306,37 @@ bool publishTelemetrySummary(const TelemetrySummary &summary)
         return false;
     }
 
+    const bool cellular = isGsmConnected();
+    const char *networkType = cellular
+        ? "cellular"
+        : (WiFi.status() == WL_CONNECTED ? "wifi" : "unknown");
+    int signalDbm = -127;
+    if (cellular)
+    {
+        const int signalQuality = getGsmRSSI();
+        if (signalQuality >= 0 && signalQuality <= 31)
+        {
+            signalDbm = -113 + (2 * signalQuality);
+        }
+    }
+    else if (WiFi.status() == WL_CONNECTED)
+    {
+        signalDbm = WiFi.RSSI();
+    }
+
     char json[512];
     const int length = snprintf(
         json,
         sizeof(json),
-        "{\"eventTimeMs\":%llu,\"periodStartMs\":%llu,\"avgFlowRate\":%.3f,"
+        "{\"eventTimeMs\":%llu,\"periodStartMs\":%llu,\"currentFlowRate\":%.3f,\"avgFlowRate\":%.3f,"
         "\"minFlowRate\":%.3f,\"maxFlowRate\":%.3f,\"totalizer\":%.3f,"
         "\"totalizerDelta\":%.3f,\"avgVelocity\":%.3f,\"flowUnit\":%u,"
         "\"volumeUnit\":%u,\"epdAlarm\":%u,\"excitationAlarm\":%u,"
-        "\"alarmCount\":%lu,\"sampleCount\":%lu,\"sequence\":%lu,\"dataQuality\":\"%s\"}",
+        "\"alarmCount\":%lu,\"sampleCount\":%lu,\"sequence\":%lu,\"dataQuality\":\"%s\","
+        "\"networkType\":\"%s\",\"signalDbm\":%d}",
         static_cast<unsigned long long>(summary.eventTimeMs),
         static_cast<unsigned long long>(summary.periodStartMs),
+        summary.currentFlowRate,
         summary.averageFlowRate,
         summary.minimumFlowRate,
         summary.maximumFlowRate,
@@ -331,7 +350,9 @@ bool publishTelemetrySummary(const TelemetrySummary &summary)
         static_cast<unsigned long>(summary.alarmCount),
         static_cast<unsigned long>(summary.sampleCount),
         static_cast<unsigned long>(summary.sequence),
-        summary.dataQuality);
+        summary.dataQuality,
+        networkType,
+        signalDbm);
 
     if (length <= 0 || static_cast<size_t>(length) >= sizeof(json))
     {

@@ -7,6 +7,7 @@ struct TelemetrySummary
 {
     uint64_t eventTimeMs;
     uint64_t periodStartMs;
+    float currentFlowRate;
     float averageFlowRate;
     float minimumFlowRate;
     float maximumFlowRate;

@@ -1,6 +1,6 @@
 # Flowmeter Project Status and Handoff
 
-_Status as of 17 December 2026_
+_Status as of 18 December 2026_
 
 ## Current status
 
@@ -17,8 +17,9 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 ### Firmware and device connectivity
 
 - Firmware telemetry sampling/publishing was changed to a 10-second interval in the repository firmware and in the local flash-source copy at `C:\Users\vipul\AggavantDevTest\ESP32_Flowmeter_DEV_01`.
+- Telemetry now carries `currentFlowRate` from the latest Modbus sample separately from `avgFlowRate`. The dashboard uses the latest value for live cards, trends, device tables, and per-reading history; older records fall back to `avgFlowRate`.
 - The existing GSM/SIM manager was not changed as part of the interval update.
-- Firmware compilation and a complete device-to-AWS publish test have not been verified in this handoff. The C: flash-source copy is outside this repository, so it is not tracked here.
+- Firmware compilation and a complete device-to-AWS publish test have not been verified in this handoff. The C: flash-source copy is outside this repository, so it is not tracked here; keep it synchronized with the repository firmware.
 
 ### Frontend
 
@@ -29,7 +30,7 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 - The SuperAdmin-only Device Management, User Management, and organization display preference pages are deployed to dev. They create organizations and registry entries, invite Cognito Dealer/EndUser accounts, manage membership/device assignment and active state, deactivate/reactivate devices, and save timezone/locale preferences.
 - A device registry entry does not provision its AWS IoT Thing or unique certificate; that remains a separate reviewed provisioning step. User invitations are sent through Cognito email.
 - Backend tests cover authorization before database access, tenant/device boundaries, inactive user/device denial, SuperAdmin route protection, public-field filtering, membership restrictions, organization/device/user provisioning and editing, and preference validation. All 18 backend unit tests pass.
-- The administration UI, API routes, and new DynamoDB tables are deployed to dev. Device editing currently returns a Lambda `UnsupportedOperationException`; a tested backend fix is local and still needs deployment. Real authenticated telemetry data has not yet been verified.
+- The administration UI, API routes, new DynamoDB tables, SuperAdmin claim parsing, and device-edit fix are deployed to dev. Local dashboard work adds connection-type, signal-strength, and latest-flow indicators; the production telemetry pipeline needs the matching firmware and IoT Rule update before devices can report those fields.
 
 ### Backend and AWS
 
@@ -76,4 +77,4 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 
 The dev Terraform configuration has a development-only legacy telemetry bridge for the `ESP32_Flowmeter` client/topic. It is not a production ingestion path and only works when the device endpoint, account, region, certificate, and policy match this dev stack. See [terraform/production/README.md](../terraform/production/README.md) before provisioning devices.
 
-The dashboard, firmware interval, and earlier Terraform changes are committed and pushed on `Aggavant-2`. The current security tests, screenshot-aligned dashboard pages, SuperAdmin administration APIs/UI, organization preferences, Terraform resources/routes, and this handoff update are local, uncommitted changes; review `git status` before making further changes.
+The earlier administration work is deployed. Local, uncommitted changes include the profile/status/wave/connection/current-flow dashboard updates and their firmware telemetry, IoT ingestion, and documentation changes; review `git status` before making further changes.

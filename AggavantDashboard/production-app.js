@@ -5,6 +5,7 @@
   var app = document.getElementById("app-content");
   var companySelect = document.getElementById("company-select");
   var accessToken = null;
+  var idToken = null;
   var refreshToken = null;
   var tokenExpiresAt = 0;
   var devices = [];
@@ -132,6 +133,7 @@
 
   function setTokens(tokens) {
     accessToken = tokens.access_token;
+    idToken = tokens.id_token || idToken;
     refreshToken = tokens.refresh_token || refreshToken;
     tokenExpiresAt = Date.now() + Number(tokens.expires_in || 3600) * 1000;
     sessionStorage.setItem("aggavant_refresh_token", refreshToken || "");
@@ -164,6 +166,7 @@
 
   function clearSession() {
     accessToken = null;
+    idToken = null;
     refreshToken = null;
     tokenExpiresAt = 0;
     sessionStorage.removeItem("aggavant_refresh_token");
@@ -244,6 +247,26 @@
     return Array.isArray(groups) ? groups.indexOf("SuperAdmin") !== -1 : groups === "SuperAdmin";
   }
 
+  function userProfile(token) {
+    var claims = tokenClaims(token);
+    var fullName = String(claims.name || "").trim();
+    if (!fullName) {
+      fullName = [claims.given_name, claims.family_name]
+        .filter(function (part) { return typeof part === "string" && part.trim(); })
+        .join(" ");
+    }
+
+    var email = String(claims.email || "").trim();
+    var displayName = fullName || email || String(claims["cognito:username"] || "Signed in");
+    var initialsSource = fullName || email.split("@")[0] || String(claims["cognito:username"] || "");
+    var words = initialsSource.split(/[\s._-]+/).filter(Boolean);
+    var initials = words.length > 1
+      ? words[0].charAt(0) + words[words.length - 1].charAt(0)
+      : (words[0] || "U").slice(0, 2);
+
+    return { displayName: displayName, initials: initials.toLocaleUpperCase() };
+  }
+
   function formatNumber(value, maximumFractionDigits) {
     var number = Number(value);
     if (!Number.isFinite(number)) return "—";
@@ -289,25 +312,36 @@
     });
   }
 
+  function displayFlowRate(reading) {
+    var currentFlowRate = reading && reading.currentFlowRate != null
+      ? Number(reading.currentFlowRate) : NaN;
+    if (Number.isFinite(currentFlowRate)) return currentFlowRate;
+    return reading && reading.avgFlowRate != null ? Number(reading.avgFlowRate) : NaN;
+  }
+
   function buildStats(list) {
     var reporting = list.filter(function (device) {
       return readingIsFresh(latestByDevice.get(String(device.deviceId || "")));
     });
     var offlineCount = list.length - reporting.length;
     var units = Array.from(new Set(reporting.map(flowUnit)));
-    var averageFlow = NaN;
+    var latestReporting = reporting.map(function (device) {
+      return { device: device, reading: latestByDevice.get(String(device.deviceId || "")) };
+    }).filter(function (entry) {
+      return Number.isFinite(Number(entry.reading.timestamp));
+    }).sort(function (left, right) {
+      return Number(right.reading.timestamp) - Number(left.reading.timestamp);
+    })[0];
+    var currentFlowRate = latestReporting ? displayFlowRate(latestReporting.reading) : NaN;
     var peakFlow = NaN;
 
     if (reporting.length > 0 && units.length === 1) {
       var flowReadings = reporting.map(function (device) {
         return latestByDevice.get(String(device.deviceId || ""));
       });
-      averageFlow = flowReadings.reduce(function (sum, reading) {
-        return sum + Number(reading.avgFlowRate);
-      }, 0) / flowReadings.length;
       peakFlow = Math.max.apply(null, flowReadings.map(function (reading) {
         var maximum = Number(reading.maxFlowRate);
-        return Number.isFinite(maximum) ? maximum : Number(reading.avgFlowRate);
+        return Number.isFinite(maximum) ? maximum : displayFlowRate(reading);
       }));
     }
 
@@ -323,8 +357,8 @@
       metricCard("▣", "Total flowmeters", String(list.length), "Assigned to your account", "blue"),
       metricCard("✓", "Online", String(reporting.length), "Reading received in the last 2 minutes", "green"),
       metricCard("!", "No recent data", String(offlineCount), "Needs connectivity check", "red"),
-      metricCard("◉", "Average flow rate", formatNumber(averageFlow, 2),
-        units.length === 1 ? units[0] : (units.length > 1 ? "Mixed flow units" : "No current readings"), "teal"),
+      metricCard("◉", "Latest flow rate", formatNumber(currentFlowRate, 2),
+        latestReporting ? flowUnit(latestReporting.device) : "No current readings", "teal"),
       metricCard("⌁", "Peak flow", formatNumber(peakFlow, 2),
         units.length === 1 ? units[0] : (units.length > 1 ? "Mixed flow units" : "No current readings"), "cyan"),
       metricCard("◷", "Last reading", mostRecent ? relativeTime(mostRecent.reading.timestamp) : "—",
@@ -340,7 +374,7 @@
 
     var values = [];
     samples.forEach(function (sample) {
-      values.push(sample.averageFlowRate, sample.maximumFlowRate);
+      values.push(sample.currentFlowRate, sample.maximumFlowRate);
     });
     var minimum = Math.min.apply(null, values);
     var maximum = Math.max.apply(null, values);
@@ -362,8 +396,8 @@
     var y = function (value) {
       return top + innerHeight - ((value - minimum) / (maximum - minimum)) * innerHeight;
     };
-    var averagePoints = samples.map(function (sample, index) {
-      return x(index) + "," + y(sample.averageFlowRate);
+    var flowPoints = samples.map(function (sample, index) {
+      return x(index) + "," + y(sample.currentFlowRate);
     }).join(" ");
     var maximumPoints = samples.map(function (sample, index) {
       return x(index) + "," + y(sample.maximumFlowRate);
@@ -395,21 +429,33 @@
       "</linearGradient></defs>",
       grid,
       '<polygon class="chart-area" fill="url(#liveFlowFill)" points="',
-      left, ",", top + innerHeight, " ", averagePoints, " ", left + innerWidth, ",", top + innerHeight, '"/>',
+      left, ",", top + innerHeight, " ", flowPoints, " ", left + innerWidth, ",", top + innerHeight, '"/>',
       '<polyline class="chart-line secondary" points="', maximumPoints, '"/>',
-      '<polyline class="chart-line" points="', averagePoints, '"/>',
+      '<polyline class="chart-line" points="', flowPoints, '"/>',
       samples.map(function (sample, index) {
-        return '<circle class="chart-dot" cx="' + x(index) + '" cy="' + y(sample.averageFlowRate) + '" r="2.5"/>';
+        return '<circle class="chart-dot" cx="' + x(index) + '" cy="' + y(sample.currentFlowRate) + '" r="2.5"/>';
       }).join(""),
       labels,
       "</svg>"
     ].join("");
   }
 
-  function deviceMiniChart(device) {
+  function deviceMiniChart(device, online) {
+    if (online) {
+      var backWave = "M0 13 C18 13 18 6 38 6 C58 6 58 13 76 13 V34 H0 Z";
+      var frontWave = "M0 20 C18 20 18 12 38 12 C58 12 58 20 76 20 V34 H0 Z";
+      return '<svg class="mini-wave" viewBox="0 0 76 34" role="img" ' +
+        'aria-label="Online flowmeter with animated flow">' +
+        '<rect class="mini-wave-water" width="76" height="34" rx="6"/>' +
+        '<g class="mini-wave-track mini-wave-track-back"><path d="' + backWave + '"/>' +
+        '<path transform="translate(76 0)" d="' + backWave + '"/></g>' +
+        '<g class="mini-wave-track mini-wave-track-front"><path d="' + frontWave + '"/>' +
+        '<path transform="translate(76 0)" d="' + frontWave + '"/></g></svg>';
+    }
+
     var samples = trendHistory.get(String(device.deviceId || "")) || [];
     if (samples.length < 2) return '<span class="mini-chart-empty">Collecting</span>';
-    var values = samples.slice(-8).map(function (sample) { return sample.averageFlowRate; });
+    var values = samples.slice(-8).map(function (sample) { return sample.currentFlowRate; });
     var minimum = Math.min.apply(null, values);
     var maximum = Math.max.apply(null, values);
     var range = maximum - minimum || 1;
@@ -422,6 +468,66 @@
       '<polyline points="' + points + '" fill="none" stroke="#1196ff" stroke-width="2"/></svg>';
   }
 
+  function reportedNetworkType(reading) {
+    var networkType = String(reading && reading.networkType || "").toLowerCase();
+    if (networkType === "wifi" || networkType === "wi-fi") return "wifi";
+    if (["cellular", "gsm", "gprs", "sim"].indexOf(networkType) !== -1) return "cellular";
+    return "unknown";
+  }
+
+  function connectionIcon(networkType, online) {
+    if (!online) {
+      return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l16 16M8.5 8.5a5 5 0 0 1 7 7M5 5a12 12 0 0 0-3 3m17-3a12 12 0 0 1 3 3"/></svg>';
+    }
+    if (networkType === "wifi") {
+      return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8.5a15 15 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 15.5a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1"/></svg>';
+    }
+    if (networkType === "cellular") {
+      return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h7l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a2 2 0 0 1 2-2zM9 11h6v7H9zM9 13H6m12 0h-3"/></svg>';
+    }
+    return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 9a2.5 2.5 0 1 1 4.1 1.9c-1 .8-1.6 1.1-1.6 2.6m0 3h.01"/></svg>';
+  }
+
+  function signalIndicator(reading, online, networkType) {
+    var signalDbm = Number(reading && reading.signalDbm);
+    var known = Number.isFinite(signalDbm) && signalDbm > -127 && signalDbm < 0;
+    var bars = !known ? 0
+      : signalDbm >= -60 ? 4
+        : signalDbm >= -75 ? 3
+          : signalDbm >= -90 ? 2
+            : signalDbm >= -110 ? 1
+              : 0;
+    var strength = bars >= 3 ? "good" : bars >= 2 ? "medium" : bars > 0 ? "weak" : "unknown";
+    var description = known
+      ? (online ? "Signal strength" : "Last reported signal strength") + ": " + signalDbm + " dBm"
+      : "Signal strength is unavailable";
+    var heights = [5, 8, 12, 16];
+    var rectangles = heights.map(function (height, index) {
+      var x = 1 + index * 7;
+      var y = 18 - height;
+      return '<rect class="signal-bar' + (index < bars ? " active" : "") +
+        '" x="' + x + '" y="' + y + '" width="5" height="' + height + '" rx="1"/>';
+    }).join("");
+    return '<svg class="signal-meter ' + strength + (online ? "" : " stale") +
+      '" viewBox="0 0 28 18" role="img" aria-label="' + description +
+      '" title="' + description + (networkType === "unknown" ? "" : " via " + networkType) +
+      '">' + rectangles + "</svg>";
+  }
+
+  function deviceConnectionMarkup(reading, online) {
+    var networkType = reportedNetworkType(reading);
+    var networkName = networkType === "wifi" ? "Wi-Fi" : networkType === "cellular" ? "SIM" : "";
+    var label = online
+      ? (networkName || "Network unknown")
+      : (networkName ? "Last " + networkName : "Offline");
+    var title = online
+      ? (networkName ? "Connected via " + networkName : "Connection type not reported")
+      : (networkName ? "Offline; last reported connection was " + networkName : "No recent connection report");
+    return '<span class="connection-mark' + (online ? "" : " offline") +
+      '" title="' + title + '">' + connectionIcon(networkType, online) + escapeHtml(label) + "</span>" +
+      signalIndicator(reading, online, networkType);
+  }
+
   function deviceCard(device) {
     var id = String(device.deviceId || "");
     var reading = latestByDevice.get(id);
@@ -429,17 +535,18 @@
     var online = readingIsFresh(reading);
     var status = online ? "Online" : "No recent data";
     var statusClass = online ? "online" : "offline";
-    var flow = reading ? formatNumber(reading.avgFlowRate, 2) : "—";
+    var flow = reading ? formatNumber(displayFlowRate(reading), 2) : "—";
     var totalizer = reading ? formatNumber(reading.totalizer, 3) : "—";
 
     return [
       '<article class="device-card">',
       '<div class="device-card-head"><span class="device-id">', escapeHtml(id), "</span>",
-      '<span class="status-pill ', statusClass, '">', status, "</span></div>",
+      '<div class="device-connection-group"><span class="status-pill ', statusClass, '">', status,
+      "</span>", deviceConnectionMarkup(reading, online), "</div></div>",
       '<div class="device-company">', escapeHtml(device.companyName || device.companyId || "—"), "</div>",
       '<div class="device-location">⌖ ', escapeHtml(device.plant || "Location not set"), "</div>",
       '<div class="device-reading"><div class="reading-value">', flow,
-      "<small>", escapeHtml(flowUnit(device)), "</small></div>", deviceMiniChart(device), "</div>",
+      "<small>", escapeHtml(flowUnit(device)), "</small></div>", deviceMiniChart(device, online), "</div>",
       '<div class="device-meta"><div><span>Totalizer</span><strong>', totalizer,
       '</strong></div><div><span>Last active</span><strong>',
       escapeHtml(relativeTime(timestamp)), "</strong></div></div>",
@@ -456,7 +563,7 @@
       "<td>", escapeHtml(device.name || id), "</td>",
       "<td>", escapeHtml(device.companyName || device.companyId || "—"), "</td>",
       "<td>", escapeHtml(device.plant || "—"), "</td>",
-      "<td>", reading ? formatNumber(reading.avgFlowRate, 2) + " " + escapeHtml(flowUnit(device)) : "—", "</td>",
+      "<td>", reading ? formatNumber(displayFlowRate(reading), 2) + " " + escapeHtml(flowUnit(device)) : "—", "</td>",
       "<td>", reading ? formatNumber(reading.totalizer, 3) : "—", "</td>",
       '<td><span class="table-status ', online ? "" : "offline", '">',
       online ? "Online" : "No recent data", "</span></td>",
@@ -474,15 +581,15 @@
       var previous = latestByDevice.get(id);
       if (!Number.isFinite(timestamp) || (previous && timestamp <= Number(previous.timestamp))) return;
 
-      var averageFlowRate = Number(reading.avgFlowRate);
+      var currentFlowRate = displayFlowRate(reading);
       var maximumFlowRate = Number(reading.maxFlowRate);
-      if (!Number.isFinite(averageFlowRate)) return;
-      if (!Number.isFinite(maximumFlowRate)) maximumFlowRate = averageFlowRate;
+      if (!Number.isFinite(currentFlowRate)) return;
+      if (!Number.isFinite(maximumFlowRate)) maximumFlowRate = currentFlowRate;
 
       var samples = trendHistory.get(id) || [];
       samples.push({
         timestamp: timestamp,
-        averageFlowRate: averageFlowRate,
+        currentFlowRate: currentFlowRate,
         maximumFlowRate: maximumFlowRate
       });
       if (samples.length > 60) samples.shift();
@@ -571,12 +678,12 @@
     return items.map(function (item) {
       return {
         timestamp: Number(item.timestamp),
-        averageFlowRate: Number(item.avgFlowRate),
+        currentFlowRate: displayFlowRate(item),
         maximumFlowRate: Number(item.maxFlowRate)
       };
     }).filter(function (sample) {
       return Number.isFinite(sample.timestamp) &&
-        Number.isFinite(sample.averageFlowRate);
+        Number.isFinite(sample.currentFlowRate);
     });
   }
 
@@ -592,13 +699,13 @@
     });
     points = points.map(function (sample) {
       if (!Number.isFinite(sample.maximumFlowRate)) {
-        sample.maximumFlowRate = sample.averageFlowRate;
+        sample.maximumFlowRate = sample.currentFlowRate;
       }
       return sample;
     });
     var values = [];
     points.forEach(function (sample) {
-      values.push(sample.averageFlowRate, sample.maximumFlowRate);
+      values.push(sample.currentFlowRate, sample.maximumFlowRate);
     });
     var minimum = Math.min.apply(null, values);
     var maximum = Math.max.apply(null, values);
@@ -620,8 +727,8 @@
     var y = function (value) {
       return top + innerHeight - ((value - minimum) / (maximum - minimum)) * innerHeight;
     };
-    var averagePoints = points.map(function (sample, index) {
-      return x(index) + "," + y(sample.averageFlowRate);
+    var flowPoints = points.map(function (sample, index) {
+      return x(index) + "," + y(sample.currentFlowRate);
     }).join(" ");
     var maximumPoints = points.map(function (sample, index) {
       return x(index) + "," + y(sample.maximumFlowRate);
@@ -647,7 +754,7 @@
       '<svg viewBox="0 0 ', width, " ", height, '" role="img" aria-label="Flow history for ',
       escapeHtml(device.name || device.deviceId), '">', grid,
       '<polyline class="chart-line secondary" points="', maximumPoints, '"/>',
-      '<polyline class="chart-line" points="', averagePoints, '"/>',
+      '<polyline class="chart-line" points="', flowPoints, '"/>',
       labels, "</svg>"
     ].join("");
   }
@@ -655,11 +762,11 @@
   function historyMetrics(device, items) {
     var samples = historySeries(items);
     var average = samples.length ? samples.reduce(function (sum, sample) {
-      return sum + sample.averageFlowRate;
+      return sum + sample.currentFlowRate;
     }, 0) / samples.length : NaN;
     var peak = samples.length ? Math.max.apply(null, samples.map(function (sample) {
       return Number.isFinite(sample.maximumFlowRate)
-        ? sample.maximumFlowRate : sample.averageFlowRate;
+        ? sample.maximumFlowRate : sample.currentFlowRate;
     })) : NaN;
     var deltasAreComplete = items.length > 0 && items.every(function (item) {
       return item.dataQuality !== "legacy_single_sample" &&
@@ -696,10 +803,10 @@
         historyResult.items.map(function (item) {
           return [formatTime(item.timestamp), item.alarmCode, item.alarmValue, item.sequence];
         }))
-      : [["timestamp", "averageFlowRate", "maxFlowRate", "totalizer", "totalizerDelta", "dataQuality"]].concat(
+      : [["timestamp", "currentFlowRate", "maxFlowRate", "totalizer", "totalizerDelta", "dataQuality"]].concat(
         historyResult.items.map(function (item) {
           return [
-            formatTime(item.timestamp), item.avgFlowRate, item.maxFlowRate,
+            formatTime(item.timestamp), displayFlowRate(item), item.maxFlowRate,
             item.totalizer, item.totalizerDelta, item.dataQuality
           ];
         }));
@@ -749,7 +856,7 @@
     host.className = "table-wrap";
     host.innerHTML = [
       '<table class="data-table"><thead><tr><th>Device ID</th><th>Name</th><th>Company</th>',
-      "<th>Location</th><th>Average flow</th><th>Totalizer</th><th>Status</th><th>Last reading</th>",
+      "<th>Location</th><th>Current flow</th><th>Totalizer</th><th>Status</th><th>Last reading</th>",
       "</tr></thead><tbody>", visible.map(deviceTableRow).join(""), "</tbody></table>"
     ].join("");
   }
@@ -762,7 +869,7 @@
       return readingIsFresh(latestByDevice.get(String(device.deviceId || "")));
     });
     var total = list.length;
-    var onlineShare = total > 0 ? reporting.length / total * 100 : 0;
+    var onlineAngle = total > 0 ? reporting.length / total * 360 : 0;
     var trendDevice = list.find(function (device) {
       return String(device.deviceId || "") === selectedTrendDeviceId;
     });
@@ -798,13 +905,13 @@
           escapeHtml(device.name || id) + "</option>";
       }).join(""),
       "</select></div>",
-      '<div class="legend"><span><i></i>Average flow</span><span><i class="cyan"></i>Maximum flow</span></div>',
+      '<div class="legend"><span><i></i>Current flow</span><span><i class="cyan"></i>Interval peak</span></div>',
       '<div class="chart-wrap">', trendDevice ? liveTrend(trendDevice) :
         '<div class="empty-state">No flowmeters are assigned to your account.</div>', "</div></article>",
       '<article class="panel status-panel"><div class="panel-heading"><div class="panel-title">',
       '<span class="heading-icon">▥</span>Flowmeter Status</div></div>',
-      '<div class="status-content"><div class="donut" style="--online-share:', onlineShare.toFixed(1),
-      '%;--offline-end:100%"><span class="donut-label">', String(total), "<small>Total</small></span></div>",
+      '<div class="status-content"><div class="donut" style="--online-angle:', onlineAngle.toFixed(1),
+      'deg"><span class="donut-label">', String(total), "<small>Total</small></span></div>",
       '<div class="status-legend"><div class="status-row"><i class="status-dot online"></i>Online <b>',
       String(reporting.length), "</b></div><div class=\"status-row\"><i class=\"status-dot offline\"></i>",
       "No recent data <b>", String(total - reporting.length), "</b></div></div></div></article>",
@@ -900,7 +1007,7 @@
     if (historyResult.kind === "telemetry") {
       var rows = historyResult.items.slice(0, 100).map(function (item) {
         return "<tr><td>" + escapeHtml(formatTime(item.timestamp)) + "</td><td>" +
-          escapeHtml(formatNumber(item.avgFlowRate, 2)) + "</td><td>" +
+          escapeHtml(formatNumber(displayFlowRate(item), 2)) + "</td><td>" +
           escapeHtml(formatNumber(item.maxFlowRate, 2)) + "</td><td>" +
           escapeHtml(formatNumber(item.totalizer, 3)) + "</td><td>" +
           escapeHtml(item.dataQuality || "—") + "</td></tr>";
@@ -908,14 +1015,14 @@
       return '<section class="stats-grid history-stats">' +
         historyMetrics(historyResult.device, historyResult.items) + "</section>" +
         '<article class="panel"><div class="panel-heading"><div class="panel-title">Flow trend · ' +
-        escapeHtml(flowUnit(historyResult.device)) + '</div><div class="legend"><span><i></i>Average</span>' +
-        '<span><i class="cyan"></i>Maximum</span></div></div>' +
+        escapeHtml(flowUnit(historyResult.device)) + '</div><div class="legend"><span><i></i>Current flow</span>' +
+        '<span><i class="cyan"></i>Interval peak</span></div></div>' +
         '<div class="report-chart">' + historyChart(historyResult.device, historyResult.items) + "</div></article>" +
         '<article class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Readings</div>' +
         '<span class="refresh-summary">Showing ' + formatNumber(Math.min(100, historyResult.items.length), 0) +
         " of " + formatNumber(historyResult.items.length, 0) + " records</span></div>" +
-        '<div class="table-wrap"><table class="data-table"><thead><tr><th>Timestamp</th><th>Average flow</th>' +
-        "<th>Peak flow</th><th>Totalizer</th><th>Data quality</th></tr></thead><tbody>" +
+        '<div class="table-wrap"><table class="data-table"><thead><tr><th>Timestamp</th><th>Current flow</th>' +
+        "<th>Interval peak</th><th>Totalizer</th><th>Data quality</th></tr></thead><tbody>" +
         rows + "</tbody></table></div></article>";
     }
 
@@ -1586,6 +1693,9 @@
       return;
     }
     isSuperAdmin = tokenIsSuperAdmin(accessToken);
+    var profile = userProfile(idToken || accessToken);
+    document.getElementById("profile-avatar").textContent = profile.initials;
+    document.getElementById("profile-name").textContent = profile.displayName;
     document.getElementById("profile-role").textContent = isSuperAdmin ? "SuperAdmin · Sign out" : "User · Sign out";
     document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
       var isAdminPage = ["devices", "users", "settings"].indexOf(item.dataset.page) !== -1;

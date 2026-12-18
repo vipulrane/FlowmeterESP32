@@ -140,10 +140,10 @@ resource "aws_iam_role_policy" "iot_rule" {
 
 resource "aws_iot_topic_rule" "summaries" {
   name        = local.summary_rule_name
-  description = "Route authenticated device minute summaries to recent DynamoDB and buffered S3 archive."
+  description = "Route authenticated device flow summaries to recent DynamoDB and buffered S3 archive."
   enabled     = true
   sql_version = "2016-03-23"
-  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality FROM '${var.mqtt_summary_topic}'"
+  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality, networkType, signalDbm FROM '${var.mqtt_summary_topic}'"
 
   dynamodbv2 {
     role_arn = aws_iam_role.iot_rule.arn
@@ -177,12 +177,12 @@ resource "aws_iot_topic_rule" "legacy_telemetry" {
     "SELECT clientId() AS deviceId, timestamp() AS timestamp, timestamp() AS ingestedAtMs,",
     "(floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt,",
     "timestamp() AS eventTimeMs, timestamp() AS periodStartMs,",
-    "flow_rate AS avgFlowRate, flow_rate AS minFlowRate, flow_rate AS maxFlowRate,",
+    "flow_rate AS currentFlowRate, flow_rate AS avgFlowRate, flow_rate AS minFlowRate, flow_rate AS maxFlowRate,",
     "totalizer AS totalizer, 0 AS totalizerDelta, velocity AS avgVelocity,",
     "flow_unit AS flowUnit, volume_unit AS volumeUnit,",
     "epd_alarm AS epdAlarm, exc_alarm AS excitationAlarm,",
     "(epd_alarm + exc_alarm) AS alarmCount, 1 AS sampleCount, 0 AS sequence,",
-    "'legacy_single_sample' AS dataQuality",
+    "'legacy_single_sample' AS dataQuality, 'unknown' AS networkType",
     "FROM '${local.legacy_telemetry_topic}'",
     "WHERE clientId() = 'ESP32_Flowmeter'"
   ])
