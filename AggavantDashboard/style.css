@@ -115,6 +115,7 @@ button { cursor: pointer; }
 .avatar svg { fill: none; height: 17px; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2; width: 17px; }
 .profile-button strong, .profile-button small { display: block; font-size: 10px; white-space: nowrap; }
 .profile-button small { color: #7585a1; margin-top: 2px; }
+.profile-button small[hidden] { display: none; }
 .menu-button { display: none; }
 .main-content { margin: 0 auto; max-width: 1760px; padding: 14px 16px 25px; }
 

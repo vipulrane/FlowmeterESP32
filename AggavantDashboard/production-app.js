@@ -1564,8 +1564,9 @@
 
   async function start() {
     companySelect.replaceChildren();
-    document.getElementById("profile-name").textContent = "Signed in";
-    document.getElementById("profile-role").textContent = "Sign out";
+    document.getElementById("profile-name").textContent = "Sign in";
+    document.getElementById("profile-role").textContent = "";
+    document.getElementById("profile-role").hidden = true;
     document.querySelector(".live-status").innerHTML = "<i></i>Sign in required";
     document.getElementById("notification-button").hidden = true;
     function updateClock() {
@@ -1589,7 +1590,13 @@
         document.getElementById("sidebar").classList.remove("open");
       });
     });
-    document.getElementById("profile-button").addEventListener("click", signOut);
+    document.getElementById("profile-button").addEventListener("click", function () {
+      if (accessToken || refreshToken) {
+        signOut();
+      } else {
+        beginSignIn();
+      }
+    });
     document.getElementById("menu-button").addEventListener("click", function () {
       document.getElementById("sidebar").classList.toggle("open");
     });
@@ -1707,6 +1714,7 @@
     document.getElementById("profile-avatar").textContent = profile.initials;
     document.getElementById("profile-name").textContent = profile.displayName;
     document.getElementById("profile-role").textContent = isSuperAdmin ? "SuperAdmin · Sign out" : "User · Sign out";
+    document.getElementById("profile-role").hidden = false;
     document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
       var isAdminPage = ["devices", "users", "settings"].indexOf(item.dataset.page) !== -1;
       item.hidden = isAdminPage && !isSuperAdmin;
