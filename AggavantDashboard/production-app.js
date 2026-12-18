@@ -41,6 +41,16 @@
   var settingsNotice = "";
   var dateLocale = "en-IN";
   var timezone = "Asia/Kolkata";
+  var todayFlowState = {
+    companyId: "",
+    dateKey: "",
+    total: null,
+    unit: "",
+    loading: false,
+    error: "",
+    updatedAt: 0,
+    requestId: 0
+  };
   var verifierKey = "aggavant_pkce_verifier";
   var stateKey = "aggavant_oauth_state";
 
@@ -308,8 +318,145 @@
     }).format(number);
   }
 
-  function flowUnit(device) {
+  function flowUnit(device, reading) {
+    var labels = ["L/h", "L/min", "L/s", "m³/h", "m³/min", "m³/s",
+      "kg/h", "kg/min", "kg/s", "t/h", "t/min", "t/s"];
+    var code = reading && reading.flowUnit;
+    if (code != null && code !== "") {
+      code = Number(code);
+      if (Number.isInteger(code) && code >= 0 && code < labels.length) return labels[code];
+    }
     return String(device.flowUnitLabel || "flow units");
+  }
+
+  function volumeUnit(value) {
+    var labels = ["0.001 L", "0.01 L", "0.1 L", "L", "0.001 m³",
+      "0.01 m³", "0.1 m³", "m³", "kg", "t"];
+    if (value == null || value === "") return "m³";
+    var code = Number(value);
+    if (Number.isInteger(code) && code >= 0 && code < labels.length) return labels[code];
+    if (Number.isFinite(code)) return "Unknown volume unit";
+    return String(value);
+  }
+
+  function hasActiveAlarm(reading) {
+    return ["epdAlarm", "excitationAlarm"].some(function (key) {
+      var value = reading && reading[key];
+      return value === true || Number(value) > 0 ||
+        (typeof value === "string" && value.toLowerCase() === "true");
+    });
+  }
+
+  function timezoneParts(epochMillis) {
+    var parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23"
+    }).formatToParts(new Date(epochMillis));
+    var values = {};
+    parts.forEach(function (part) {
+      if (part.type !== "literal") values[part.type] = part.value;
+    });
+    return values;
+  }
+
+  function currentDayRange() {
+    var now = Date.now();
+    var parts = timezoneParts(now);
+    var year = Number(parts.year);
+    var month = Number(parts.month);
+    var day = Number(parts.day);
+    var dateKey = parts.year + "-" + parts.month + "-" + parts.day;
+    var start = Date.UTC(year, month - 1, day);
+
+    for (var attempt = 0; attempt < 2; attempt += 1) {
+      var atStart = timezoneParts(start);
+      var representedAsUtc = Date.UTC(
+        Number(atStart.year), Number(atStart.month) - 1, Number(atStart.day),
+        Number(atStart.hour), Number(atStart.minute), Number(atStart.second));
+      start += Date.UTC(year, month - 1, day) - representedAsUtc;
+    }
+
+    return { key: dateKey, from: start, to: now };
+  }
+
+  function refreshTodayFlow(list) {
+    var range = currentDayRange();
+    var companyId = companySelect.value;
+    var dayKey = timezone + "|" + range.key;
+    var contextChanged = todayFlowState.companyId !== companyId ||
+      todayFlowState.dateKey !== dayKey;
+    if (contextChanged) {
+      todayFlowState.requestId += 1;
+      todayFlowState.loading = false;
+      todayFlowState.updatedAt = 0;
+      todayFlowState.total = null;
+      todayFlowState.unit = "";
+      todayFlowState.error = "";
+    }
+    var alreadyLoaded = todayFlowState.companyId === companyId &&
+      todayFlowState.dateKey === dayKey && todayFlowState.updatedAt &&
+      Date.now() - todayFlowState.updatedAt < 60 * 60 * 1000;
+    if (todayFlowState.loading || alreadyLoaded || !companyId || list.length === 0) return;
+
+    var requestId = ++todayFlowState.requestId;
+    todayFlowState.companyId = companyId;
+    todayFlowState.dateKey = dayKey;
+    todayFlowState.total = null;
+    todayFlowState.unit = "";
+    todayFlowState.loading = true;
+    todayFlowState.error = "";
+
+    Promise.all(list.map(function (device) {
+      var id = String(device.deviceId || "");
+      return id ? fetchHistoryRecords(id, "telemetry", range.from, range.to) : [];
+    })).then(function (results) {
+      if (requestId !== todayFlowState.requestId || companyId !== companySelect.value) return;
+
+      var items = [].concat.apply([], results);
+      var validItems = items.filter(function (item) {
+        return Number(item.timestamp) >= range.from && Number(item.timestamp) <= range.to;
+      });
+      var units = Array.from(new Set(validItems.map(function (item) {
+        return volumeUnit(item.volumeUnit);
+      })));
+      var deltasAreComplete = validItems.length > 0 && validItems.every(function (item) {
+        return item.dataQuality !== "legacy_single_sample" &&
+          item.totalizerDelta != null && item.totalizerDelta !== "" &&
+          Number.isFinite(Number(item.totalizerDelta)) &&
+          Number(item.totalizerDelta) >= 0;
+      });
+
+      if (deltasAreComplete && units.length === 1) {
+        if (units[0] !== "Unknown volume unit") {
+          todayFlowState.total = validItems.reduce(function (sum, item) {
+            return sum + Number(item.totalizerDelta);
+          }, 0);
+          todayFlowState.unit = units[0];
+        } else {
+          todayFlowState.error = "A volume unit is not recognized.";
+        }
+      } else {
+        todayFlowState.error = units.length > 1
+          ? "Flowmeters use different volume units."
+          : "Complete volume readings are not available today.";
+      }
+      todayFlowState.loading = false;
+      todayFlowState.updatedAt = Date.now();
+      if (activePage === "dashboard") renderDashboard();
+    }).catch(function (error) {
+      if (requestId !== todayFlowState.requestId || companyId !== companySelect.value) return;
+      console.error("Today's recorded volume could not be loaded:", error);
+      todayFlowState.loading = false;
+      todayFlowState.error = "Today's recorded volume is unavailable.";
+      todayFlowState.updatedAt = Date.now();
+      if (activePage === "dashboard") renderDashboard();
+    });
   }
 
   function readingIsFresh(reading) {
@@ -339,6 +486,19 @@
     ].join("");
   }
 
+  function dashboardMetricCard(icon, label, value, unit, detail, color) {
+    return [
+      '<article class="stat-card dashboard-stat-card ', escapeHtml(color), '">',
+      '<div class="stat-top"><span class="stat-icon">', icon, "</span>", escapeHtml(label), "</div>",
+      '<div class="stat-value">', escapeHtml(value),
+      unit ? '<small>' + escapeHtml(unit) + "</small>" : "",
+      "</div><div class=\"stat-change\">", escapeHtml(detail), "</div>",
+      '<svg class="stat-wave" viewBox="0 0 220 35" preserveAspectRatio="none" aria-hidden="true">',
+      '<path d="M0 25 C28 22 36 31 64 26 S106 14 132 22 S178 28 220 8 V35 H0 Z"/>',
+      "</svg></article>"
+    ].join("");
+  }
+
   function companyDevices() {
     return devices.filter(function (device) {
       return String(device.companyId || "") === companySelect.value;
@@ -353,62 +513,61 @@
   }
 
   function buildStats(list) {
-    var reporting = list.filter(function (device) {
+    var fresh = list.filter(function (device) {
       return readingIsFresh(latestByDevice.get(String(device.deviceId || "")));
     });
-    var offlineCount = list.length - reporting.length;
-    var units = Array.from(new Set(reporting.map(flowUnit)));
-    var latestReporting = reporting.map(function (device) {
+    var warning = fresh.filter(function (device) {
+      return hasActiveAlarm(latestByDevice.get(String(device.deviceId || "")));
+    });
+    var reporting = fresh.filter(function (device) {
+      return !hasActiveAlarm(latestByDevice.get(String(device.deviceId || "")));
+    });
+    var offlineCount = list.length - fresh.length;
+    var range = currentDayRange();
+    var hasTodayFlow = todayFlowState.companyId === companySelect.value &&
+      todayFlowState.dateKey === timezone + "|" + range.key &&
+      Number.isFinite(todayFlowState.total);
+    var latestReporting = fresh.map(function (device) {
       return { device: device, reading: latestByDevice.get(String(device.deviceId || "")) };
     }).filter(function (entry) {
       return Number.isFinite(Number(entry.reading.timestamp));
     }).sort(function (left, right) {
       return Number(right.reading.timestamp) - Number(left.reading.timestamp);
     })[0];
-    var currentFlowRate = latestReporting ? displayFlowRate(latestReporting.reading) : NaN;
-    var peakFlow = NaN;
-
-    if (reporting.length > 0 && units.length === 1) {
-      var flowReadings = reporting.map(function (device) {
-        return latestByDevice.get(String(device.deviceId || ""));
-      });
-      peakFlow = Math.max.apply(null, flowReadings.map(function (reading) {
-        var maximum = Number(reading.maxFlowRate);
-        return Number.isFinite(maximum) ? maximum : displayFlowRate(reading);
-      }));
-    }
-
-    var mostRecent = list.map(function (device) {
-      return { device: device, reading: latestByDevice.get(String(device.deviceId || "")) };
-    }).filter(function (entry) {
-      return entry.reading && Number.isFinite(Number(entry.reading.timestamp));
-    }).sort(function (left, right) {
-      return Number(right.reading.timestamp) - Number(left.reading.timestamp);
-    })[0];
+    var todayDetail = hasTodayFlow
+      ? "Recorded telemetry · hourly update; may be incomplete"
+      : todayFlowState.loading ? "Loading recorded volume…" :
+        todayFlowState.error || "Volume data unavailable";
 
     return [
-      metricCard("▣", "Total flowmeters", String(list.length), "Assigned to your account", "blue"),
-      metricCard("✓", "Online", String(reporting.length), "Reading received in the last 2 minutes", "green"),
-      metricCard("!", "Offline", String(offlineCount), "Needs connectivity check", "red"),
-      metricCard("◉", "Latest flow rate", formatNumber(currentFlowRate, 2),
-        latestReporting ? flowUnit(latestReporting.device) : "No current readings", "teal"),
-      metricCard("⌁", "Peak flow", formatNumber(peakFlow, 2),
-        units.length === 1 ? units[0] : (units.length > 1 ? "Mixed flow units" : "No current readings"), "cyan"),
-      metricCard("◷", "Last reading", mostRecent ? relativeTime(mostRecent.reading.timestamp) : "—",
-        mostRecent ? formatTime(mostRecent.reading.timestamp) : "Waiting for telemetry", "purple")
+      dashboardMetricCard("▣", "Total Flowmeters", String(list.length), "", "Assigned flowmeters", "blue"),
+      dashboardMetricCard("✓", "Active Flowmeters", String(reporting.length), "",
+        "Online without active alarms", "green"),
+      dashboardMetricCard("!", "Offline Flowmeters", String(offlineCount), "",
+        "No reading in the last 2 minutes", "red"),
+      dashboardMetricCard("◉", "Total Flow Today",
+        hasTodayFlow ? formatNumber(todayFlowState.total, 3) : "—",
+        hasTodayFlow ? todayFlowState.unit : "",
+        todayDetail + (warning.length ? " · " + warning.length + " warning" +
+          (warning.length === 1 ? "" : "s") : ""), "cyan")
     ].join("");
   }
 
-  function statusDonutMarkup(onlineCount, total) {
+  function statusDonutMarkup(onlineCount, warningCount, total) {
     var radius = 52;
     var circumference = 2 * Math.PI * radius;
     var onlineArc = total > 0 ? circumference * onlineCount / total : 0;
-    var offlineCount = total - onlineCount;
+    var warningArc = total > 0 ? circumference * warningCount / total : 0;
+    var offlineCount = total - onlineCount - warningCount;
     return '<svg class="donut-chart" viewBox="0 0 126 126" role="img" aria-label="' +
-      escapeHtml(onlineCount + " online, " + offlineCount + " with no recent data") + '">' +
+      escapeHtml(onlineCount + " online, " + offlineCount + " offline, " + warningCount + " warning") + '">' +
       '<circle class="donut-track" cx="63" cy="63" r="' + radius + '"/>' +
       '<circle class="donut-online" cx="63" cy="63" r="' + radius +
       '" stroke-dasharray="' + onlineArc.toFixed(2) + " " + circumference.toFixed(2) +
+      '" transform="rotate(-90 63 63)"/>' +
+      '<circle class="donut-warning" cx="63" cy="63" r="' + radius +
+      '" stroke-dasharray="' + warningArc.toFixed(2) + " " + circumference.toFixed(2) +
+      '" stroke-dashoffset="' + (-onlineArc).toFixed(2) +
       '" transform="rotate(-90 63 63)"/></svg>';
   }
 
@@ -571,8 +730,9 @@
     var reading = latestByDevice.get(id);
     var timestamp = reading ? Number(reading.timestamp) : 0;
     var online = readingIsFresh(reading);
-    var status = online ? "Online" : "No recent data";
-    var statusClass = online ? "online" : "offline";
+    var warning = online && hasActiveAlarm(reading);
+    var status = !online ? "Offline" : warning ? "Warning" : "Online";
+    var statusClass = !online ? "offline" : warning ? "warning" : "online";
     var flow = reading ? formatNumber(displayFlowRate(reading), 2) : "—";
     var totalizer = reading ? formatNumber(reading.totalizer, 3) : "—";
 
@@ -584,8 +744,9 @@
       '<div class="device-company">', escapeHtml(device.companyName || device.companyId || "—"), "</div>",
       '<div class="device-location">⌖ ', escapeHtml(device.plant || "Location not set"), "</div>",
       '<div class="device-reading"><div class="reading-value">', flow,
-      "<small>", escapeHtml(flowUnit(device)), "</small></div>", deviceMiniChart(online), "</div>",
+      "<small>", escapeHtml(flowUnit(device, reading)), "</small></div>", deviceMiniChart(online), "</div>",
       '<div class="device-meta"><div><span>Totalizer</span><strong>', totalizer,
+      " ", escapeHtml(volumeUnit(reading && reading.volumeUnit)),
       '</strong></div><div><span>Last active</span><strong>',
       escapeHtml(relativeTime(timestamp)), "</strong></div></div>",
       "</article>"
@@ -596,15 +757,18 @@
     var id = String(device.deviceId || "");
     var reading = latestByDevice.get(id);
     var online = readingIsFresh(reading);
+    var warning = online && hasActiveAlarm(reading);
     return [
       "<tr><td><strong>", escapeHtml(id), "</strong></td>",
       "<td>", escapeHtml(device.name || id), "</td>",
       "<td>", escapeHtml(device.companyName || device.companyId || "—"), "</td>",
       "<td>", escapeHtml(device.plant || "—"), "</td>",
-      "<td>", reading ? formatNumber(displayFlowRate(reading), 2) + " " + escapeHtml(flowUnit(device)) : "—", "</td>",
-      "<td>", reading ? formatNumber(reading.totalizer, 3) : "—", "</td>",
-      '<td><span class="table-status ', online ? "" : "offline", '">',
-      online ? "Online" : "No recent data", "</span></td>",
+      "<td>", reading ? formatNumber(displayFlowRate(reading), 2) + " " +
+        escapeHtml(flowUnit(device, reading)) : "—", "</td>",
+      "<td>", reading ? formatNumber(reading.totalizer, 3) + " " +
+        escapeHtml(volumeUnit(reading.volumeUnit)) : "—", "</td>",
+      '<td><span class="table-status ', !online ? "offline" : warning ? "warning" : "", '">',
+      !online ? "Offline" : warning ? "Warning" : "Online", "</span></td>",
       "<td>", escapeHtml(reading ? formatTime(reading.timestamp) : "—"), "</td></tr>"
     ].join("");
   }
@@ -814,14 +978,14 @@
     var volume = deltasAreComplete ? items.reduce(function (sum, item) {
       return sum + Number(item.totalizerDelta);
     }, 0) : NaN;
-    var volumeUnit = items.find(function (item) { return item.volumeUnit; });
-    var volumeUnitLabel = volumeUnit ? volumeUnit.volumeUnit : "volume units";
+    var volumeUnitReading = items.find(function (item) { return item.volumeUnit != null; });
+    var volumeUnitLabel = volumeUnitReading ? volumeUnit(volumeUnitReading.volumeUnit) : "m³";
 
     return [
       metricCard("◉", "Average flow rate", formatNumber(average, 2),
-        samples.length ? flowUnit(device) : "No flow data in this range", "teal"),
+        samples.length ? flowUnit(device, items[0]) : "No flow data in this range", "teal"),
       metricCard("⌁", "Peak flow", formatNumber(peak, 2),
-        samples.length ? flowUnit(device) : "No flow data in this range", "cyan"),
+        samples.length ? flowUnit(device, items[0]) : "No flow data in this range", "cyan"),
       metricCard("◷", "Readings", formatNumber(items.length, 0),
         "From authorized telemetry history", "blue"),
       metricCard("▣", "Recorded volume", formatNumber(volume, 3),
@@ -875,7 +1039,8 @@
         return String(value || "").toLowerCase().indexOf(search) !== -1;
       });
       var matchesStatus = deviceStatusFilter === "all" ||
-        (deviceStatusFilter === "online" && readingIsFresh(reading)) ||
+        (deviceStatusFilter === "online" && readingIsFresh(reading) && !hasActiveAlarm(reading)) ||
+        (deviceStatusFilter === "warning" && readingIsFresh(reading) && hasActiveAlarm(reading)) ||
         (deviceStatusFilter === "offline" && !readingIsFresh(reading));
       return matchesSearch && matchesStatus;
     });
@@ -903,8 +1068,15 @@
     var focusedSearch = document.activeElement && document.activeElement.id === "device-search";
     var searchPosition = focusedSearch ? document.activeElement.selectionStart : null;
     var list = companyDevices();
-    var reporting = list.filter(function (device) {
+    refreshTodayFlow(list);
+    var fresh = list.filter(function (device) {
       return readingIsFresh(latestByDevice.get(String(device.deviceId || "")));
+    });
+    var warning = fresh.filter(function (device) {
+      return hasActiveAlarm(latestByDevice.get(String(device.deviceId || "")));
+    });
+    var reporting = fresh.filter(function (device) {
+      return !hasActiveAlarm(latestByDevice.get(String(device.deviceId || "")));
     });
     var total = list.length;
     var trendDevice = list.find(function (device) {
@@ -926,14 +1098,20 @@
     var lastRefresh = lastRefreshAt ? formatTime(lastRefreshAt) : "Waiting for first update";
 
     app.innerHTML = [
-      '<div class="page-heading"><div class="heading-title"><span class="heading-icon">▥</span>',
+      '<div class="page-heading"><div class="heading-title"><span class="heading-icon">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="12" width="4" height="9" rx="1"/>' +
+      '<rect x="10" y="7" width="4" height="14" rx="1"/><rect x="17" y="3" width="4" height="18" rx="1"/></svg></span>',
       "<div><h1>Dashboard</h1><p>Live monitoring of your flowmeters</p></div></div>",
       '<div class="heading-actions"><span class="refresh-summary">Auto-refresh · 10 sec</span>',
       '<button class="button small" id="refresh-button" type="button">↻ Refresh</button></div></div>',
       '<section class="stats-grid" aria-label="Live flowmeter summary">', buildStats(list), "</section>",
       '<section class="lower-grid">',
       '<article class="panel chart-panel"><div class="panel-heading"><div class="panel-title">',
-      '<span class="heading-icon">▥</span>Live Flow Trend</div>',
+      '<span class="heading-icon"><svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="M3 19V5m0 14h18M6 15l4-5 4 3 6-7"/></svg></span>Live Flow Trend · ',
+      escapeHtml(trendDevice
+        ? flowUnit(trendDevice, latestByDevice.get(String(trendDevice.deviceId || "")))
+        : "flow rate"), "</div>",
       '<select class="filter-select" id="trend-device-select" aria-label="Select flowmeter for trend">',
       list.map(function (device) {
         var id = String(device.deviceId || "");
@@ -946,12 +1124,15 @@
       '<div class="chart-wrap">', trendDevice ? liveTrend(trendDevice) :
         '<div class="empty-state">No flowmeters are assigned to your account.</div>', "</div></article>",
       '<article class="panel status-panel"><div class="panel-heading"><div class="panel-title">',
-      '<span class="heading-icon">▥</span>Flowmeter Status</div></div>',
-      '<div class="status-content"><div class="donut">', statusDonutMarkup(reporting.length, total),
+      '<span class="heading-icon"><svg viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="M4 20V4m0 16h16M7 15l4-4 3 2 5-7"/></svg></span>Flowmeter Status</div></div>',
+      '<div class="status-content"><div class="donut">', statusDonutMarkup(reporting.length, warning.length, total),
       '<span class="donut-label">', String(total), "<small>Total</small></span></div>",
       '<div class="status-legend"><div class="status-row"><i class="status-dot online"></i>Online <b>',
       String(reporting.length), "</b></div><div class=\"status-row\"><i class=\"status-dot offline\"></i>",
-      "No recent data <b>", String(total - reporting.length), "</b></div></div></div></article>",
+      "Offline <b>", String(total - reporting.length - warning.length),
+      "</b></div><div class=\"status-row\"><i class=\"status-dot warning\"></i>Warning <b>",
+      String(warning.length), "</b></div></div></div></article>",
       '<article class="panel activity-panel"><div class="panel-heading"><div class="panel-title">',
       '<span class="heading-icon">◷</span>Recent Readings</div></div>',
       '<div class="activity-list">',
@@ -959,9 +1140,11 @@
         var reading = entry.reading;
         var timestamp = Number(reading.timestamp);
         var online = readingIsFresh(reading);
+        var isWarning = online && hasActiveAlarm(reading);
         return '<div class="activity-item"><span class="activity-dot ' +
-          (online ? "" : "orange") + '"></span><div class="activity-copy"><strong>' +
-          escapeHtml(entry.device.name || entry.device.deviceId) + " · Flow updated</strong><small>" +
+          (online && !isWarning ? "" : "orange") + '"></span><div class="activity-copy"><strong>' +
+          escapeHtml(entry.device.name || entry.device.deviceId) +
+          (isWarning ? " · Warning" : online ? " · Flow updated" : " · Offline") + "</strong><small>" +
           escapeHtml(formatTime(timestamp)) + " · " + escapeHtml(relativeTime(timestamp)) +
           "</small></div></div>";
       }).join("") : '<div class="empty-state">No readings received yet.</div>',
@@ -973,7 +1156,7 @@
       escapeHtml(deviceSearch), '"></label>',
       '<select class="filter-select" id="device-status-filter" aria-label="Filter by device status">',
       '<option value="all">All devices</option><option value="online">Online</option>',
-      '<option value="offline">No recent data</option></select>',
+      '<option value="warning">Warning</option><option value="offline">Offline</option></select>',
       '<div class="view-toggle"><button class="button small ',
       (deviceView === "cards" ? "primary" : ""), '" data-device-view="cards" type="button">▦ Cards</button>',
       '<button class="button small ', (deviceView === "table" ? "primary" : ""),
@@ -1044,15 +1227,19 @@
     if (historyResult.kind === "telemetry") {
       var rows = historyResult.items.slice(0, 100).map(function (item) {
         return "<tr><td>" + escapeHtml(formatTime(item.timestamp)) + "</td><td>" +
-          escapeHtml(formatNumber(displayFlowRate(item), 2)) + "</td><td>" +
-          escapeHtml(formatNumber(item.maxFlowRate, 2)) + "</td><td>" +
-          escapeHtml(formatNumber(item.totalizer, 3)) + "</td><td>" +
+          escapeHtml(formatNumber(displayFlowRate(item), 2)) + " " +
+          escapeHtml(flowUnit(historyResult.device, item)) + "</td><td>" +
+          escapeHtml(formatNumber(item.maxFlowRate, 2)) + " " +
+          escapeHtml(flowUnit(historyResult.device, item)) + "</td><td>" +
+          escapeHtml(formatNumber(item.totalizer, 3)) + " " +
+          escapeHtml(volumeUnit(item.volumeUnit)) + "</td><td>" +
           escapeHtml(item.dataQuality || "—") + "</td></tr>";
       }).join("");
       return '<section class="stats-grid history-stats">' +
         historyMetrics(historyResult.device, historyResult.items) + "</section>" +
         '<article class="panel"><div class="panel-heading"><div class="panel-title">Flow trend · ' +
-        escapeHtml(flowUnit(historyResult.device)) + '</div><div class="legend"><span><i></i>Current flow</span>' +
+        escapeHtml(flowUnit(historyResult.device, historyResult.items[0])) +
+        '</div><div class="legend"><span><i></i>Current flow</span>' +
         '<span><i class="cyan"></i>Interval peak</span></div></div>' +
         '<div class="report-chart">' + historyChart(historyResult.device, historyResult.items) + "</div></article>" +
         '<article class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Readings</div>' +
@@ -1086,7 +1273,7 @@
         'placeholder="Search flowmeters..." value="' + escapeHtml(deviceSearch) + '"></label>',
       '<select class="filter-select" id="device-status-filter" aria-label="Filter by device status">',
       '<option value="all">All devices</option><option value="online">Online</option>',
-      '<option value="offline">No recent data</option></select>',
+      '<option value="warning">Warning</option><option value="offline">Offline</option></select>',
       '<div class="view-toggle"><button class="button small ' +
         (deviceView === "cards" ? "primary" : "") +
         '" data-device-view="cards" type="button">▦ Cards</button>' +

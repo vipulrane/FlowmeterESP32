@@ -100,7 +100,8 @@ button { cursor: pointer; }
   height: 39px;
   padding: 0 12px;
 }
-.tenant-select > span { font-size: 20px; }
+.tenant-select > span { align-items: center; display: inline-flex; height: 22px; justify-content: center; width: 22px; }
+.tenant-select > span svg { fill: none; height: 20px; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; width: 20px; }
 .tenant-select select { background: transparent; border: 0; color: #17316c; font-size: 12px; font-weight: 700; max-width: 205px; outline: 0; }
 .topbar-right { align-items: center; display: flex; gap: 13px; }
 .live-status { align-items: center; color: #14a95e; display: inline-flex; font-size: 11px; font-weight: 600; gap: 7px; }
@@ -108,6 +109,7 @@ button { cursor: pointer; }
 .topbar-divider { background: #e1e8f2; height: 24px; width: 1px; }
 .current-time { align-items: center; color: #43577c; display: inline-flex; font-size: 11px; gap: 7px; white-space: nowrap; }
 .icon-button { align-items: center; background: transparent; border: 0; color: #153775; display: inline-flex; font-size: 19px; justify-content: center; position: relative; }
+.icon-button svg { fill: none; height: 21px; stroke: currentColor; stroke-linecap: round; stroke-width: 2; width: 21px; }
 .notification-button { font-size: 21px; height: 36px; width: 30px; }
 .notification-button b { align-items: center; background: #f23d4c; border: 2px solid white; border-radius: 50%; color: white; display: flex; font-size: 9px; height: 16px; justify-content: center; position: absolute; right: -1px; top: 1px; width: 16px; }
 .profile-button { align-items: center; background: transparent; border: 0; color: #17316b; display: flex; gap: 8px; padding: 0; text-align: left; }
@@ -122,6 +124,9 @@ button { cursor: pointer; }
 .page-heading { align-items: center; display: flex; justify-content: space-between; margin: 0 1px 10px; min-height: 40px; }
 .heading-title { align-items: center; display: flex; gap: 10px; }
 .heading-icon { color: #0876ee; font-size: 24px; font-weight: 800; line-height: 1; }
+.heading-icon svg { display: block; height: 22px; width: 22px; }
+.heading-icon svg path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2; }
+.heading-icon svg rect { fill: currentColor; }
 .page-heading h1 { color: #102d70; font-size: 21px; letter-spacing: -.5px; margin: 0; }
 .page-heading p { color: #536887; font-size: 11px; margin: 2px 0 0; }
 .heading-actions { align-items: center; display: flex; gap: 5px; }
@@ -151,6 +156,7 @@ button { cursor: pointer; }
 .date-button { height: 33px; width: 35px; }
 
 .stats-grid { display: grid; gap: 9px; grid-template-columns: repeat(6, minmax(0, 1fr)); margin-bottom: 12px; }
+.stats-grid[aria-label="Live flowmeter summary"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .stat-card { background: #fff; border: 1px solid #e9eef6; border-radius: 10px; box-shadow: var(--card-shadow); min-height: 112px; overflow: hidden; padding: 10px 13px 8px; position: relative; }
 .stat-top { align-items: center; color: #1452c1; display: flex; font-size: 10px; font-weight: 600; gap: 9px; white-space: nowrap; }
 .stat-icon { align-items: center; background: #e8f2ff; border-radius: 50%; color: #0875eb; display: inline-flex; font-size: 15px; height: 29px; justify-content: center; width: 29px; }
@@ -164,6 +170,19 @@ button { cursor: pointer; }
 .stat-value { color: #122c69; font-size: 22px; font-weight: 700; letter-spacing: -.7px; line-height: 1.25; margin: 4px 0 2px 39px; white-space: nowrap; }
 .stat-value small { font-size: 13px; }
 .stat-change { color: #15b85c; font-size: 10px; font-weight: 600; margin-left: 39px; }
+.dashboard-stat-card { min-height: 116px; padding: 11px 14px 18px; }
+.dashboard-stat-card .stat-top { color: #2b456f; font-size: 11px; gap: 9px; position: relative; z-index: 1; }
+.dashboard-stat-card .stat-value { font-size: 25px; margin: 5px 0 2px; position: relative; z-index: 1; }
+.dashboard-stat-card .stat-value small { color: #637593; font-size: 12px; font-weight: 600; letter-spacing: 0; margin-left: 4px; }
+.dashboard-stat-card .stat-change { color: #74839b; font-size: 9px; font-weight: 500; margin: 0; position: relative; z-index: 1; }
+.dashboard-stat-card.green .stat-top, .dashboard-stat-card.green .stat-value { color: #0eac57; }
+.dashboard-stat-card.red .stat-top, .dashboard-stat-card.red .stat-value { color: #e9323c; }
+.dashboard-stat-card.cyan .stat-top, .dashboard-stat-card.cyan .stat-value { color: #0876ee; }
+.stat-wave { bottom: 0; height: 31px; left: 0; opacity: .14; position: absolute; width: 100%; }
+.stat-wave path { fill: #0876ee; }
+.dashboard-stat-card.green .stat-wave path { fill: #0eac57; }
+.dashboard-stat-card.red .stat-wave path { fill: #e9323c; }
+.dashboard-stat-card.cyan .stat-wave path { fill: #0876ee; }
 .sparkline { bottom: 0; height: 25px; opacity: .24; position: absolute; right: 0; width: 45%; }
 
 .panel { background: #fff; border: 1px solid #e6ecf5; border-radius: 10px; box-shadow: var(--card-shadow); }
@@ -248,6 +267,7 @@ button { cursor: pointer; }
 .donut-chart { height: 100%; left: 0; overflow: visible; position: absolute; top: 0; width: 100%; }
 .donut-track { fill: none; stroke: #fa454f; stroke-width: 22; }
 .donut-online { fill: none; stroke: #20bf67; stroke-width: 22; }
+.donut-warning { fill: none; stroke: #ffa000; stroke-width: 22; }
 .donut::after { background: white; border-radius: 50%; content: ""; height: 83px; position: absolute; width: 83px; }
 .donut-label { color: #18336f; font-size: 21px; font-weight: 700; line-height: 1.05; position: relative; text-align: center; z-index: 1; }
 .donut-label small { display: block; font-size: 10px; font-weight: 500; margin-top: 4px; }
@@ -351,9 +371,11 @@ button { cursor: pointer; }
   .page-heading h1 { font-size: 18px; }
   .heading-actions { flex-wrap: wrap; justify-content: flex-end; }
   .stats-grid { gap: 7px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stats-grid[aria-label="Live flowmeter summary"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stat-card { min-height: 101px; padding: 9px; }
   .stat-top { font-size: 9px; }
   .stat-value, .stat-change { margin-left: 37px; }
+  .dashboard-stat-card .stat-value, .dashboard-stat-card .stat-change { margin-left: 0; }
   .device-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lower-grid { grid-template-columns: 1fr; }
   .activity-panel { grid-column: auto; }
