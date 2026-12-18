@@ -265,16 +265,12 @@
     return { displayName: displayName, initials: initials.toLocaleUpperCase() };
   }
 
-  function formatNumber(value, maximumFractionDigits, minimumFractionDigits) {
+  function formatNumber(value, maximumFractionDigits) {
     var number = Number(value);
     if (!Number.isFinite(number)) return "—";
-    var options = {
+    return new Intl.NumberFormat(dateLocale, {
       maximumFractionDigits: maximumFractionDigits
-    };
-    if (Number.isFinite(minimumFractionDigits)) {
-      options.minimumFractionDigits = minimumFractionDigits;
-    }
-    return new Intl.NumberFormat(dateLocale, options).format(number);
+    }).format(number);
   }
 
   function flowUnit(device) {
@@ -358,7 +354,7 @@
     return [
       metricCard("▣", "Total flowmeters", String(list.length), "Assigned to your account", "blue"),
       metricCard("✓", "Online", String(reporting.length), "Reading received in the last 2 minutes", "green"),
-      metricCard("!", "No recent data", String(offlineCount), "Needs connectivity check", "red"),
+      metricCard("!", "Offline", String(offlineCount), "Needs connectivity check", "red"),
       metricCard("◉", "Latest flow rate", formatNumber(currentFlowRate, 2),
         latestReporting ? flowUnit(latestReporting.device) : "No current readings", "teal"),
       metricCard("⌁", "Peak flow", formatNumber(peakFlow, 2),
@@ -542,7 +538,7 @@
     var online = readingIsFresh(reading);
     var status = online ? "Online" : "No recent data";
     var statusClass = online ? "online" : "offline";
-    var flow = reading ? formatNumber(displayFlowRate(reading), 3, 3) : "—";
+    var flow = reading ? formatNumber(displayFlowRate(reading), 2) : "—";
     var totalizer = reading ? formatNumber(reading.totalizer, 3) : "—";
 
     return [
