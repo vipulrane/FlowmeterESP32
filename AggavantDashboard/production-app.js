@@ -26,6 +26,8 @@
   var historyError = "";
   var historyResult = null;
   var isSuperAdmin = false;
+  var isDealer = false;
+  var companyRoles = new Map();
   var adminCompanies = null;
   var adminDevices = [];
   var adminUsers = [];
@@ -253,6 +255,23 @@
 
   function tokenIsSuperAdmin(token) {
     return tokenGroups(token).indexOf("SuperAdmin") !== -1;
+  }
+
+  function canManageCompanyUsers() {
+    return isSuperAdmin || (isDealer && companyRoles.get(companySelect.value) === "Dealer");
+  }
+
+  function updateNavigation() {
+    document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
+      var page = item.dataset.page;
+      var isAdminPage = ["devices", "users", "settings"].indexOf(page) !== -1;
+      var allowed = page === "users" ? canManageCompanyUsers() : isSuperAdmin;
+      item.hidden = isAdminPage && !allowed;
+      item.disabled = isAdminPage && !allowed;
+    });
+    if (activePage === "users" && !canManageCompanyUsers()) {
+      activePage = "dashboard";
+    }
   }
 
   function tokenRoleLabel(token) {
@@ -1172,47 +1191,65 @@
         escapeHtml(device.name || device.deviceId) + " · " + escapeHtml(device.deviceId) + "</option>";
     }).join("");
     var rows = adminUsers.map(function (user, index) {
-      var assigned = Array.isArray(user.assignedDeviceIds)
+      var isDealerMembership = user.role === "Dealer";
+      var assigned = !isDealerMembership && Array.isArray(user.assignedDeviceIds)
         ? user.assignedDeviceIds.join(", ")
         : "*";
       var formId = "admin-user-form-" + index;
       var preferredUsername = user.preferredUsername || "";
-      return '<tr><td><div class="preferred-username-cell"><div class="preferred-username-display"><span>' +
-        escapeHtml(preferredUsername || "Preferred username not set") +
-        '</span><button class="preferred-username-pencil" type="button" data-edit-preferred-username ' +
-        'aria-label="Edit preferred username" title="Edit preferred username">&#9998;</button></div>' +
-        '<div class="preferred-username-editor" hidden><input class="preferred-username-input" form="' +
-        formId + '" name="preferredUsername" aria-label="Preferred username" maxlength="128" value="' +
-        escapeHtml(preferredUsername) + '" placeholder="Preferred username" disabled>' +
-        '<button class="preferred-username-cancel" type="button" data-cancel-preferred-username ' +
-        'aria-label="Cancel preferred username edit">×</button></div></div></td><td>' +
+      var preferredUsernameMarkup = isSuperAdmin
+        ? '<div class="preferred-username-cell"><div class="preferred-username-display"><span>' +
+          escapeHtml(preferredUsername || "Preferred username not set") +
+          '</span><button class="preferred-username-pencil" type="button" data-edit-preferred-username ' +
+          'aria-label="Edit preferred username" title="Edit preferred username">&#9998;</button></div>' +
+          '<div class="preferred-username-editor" hidden><input class="preferred-username-input" form="' +
+          formId + '" name="preferredUsername" aria-label="Preferred username" maxlength="128" value="' +
+          escapeHtml(preferredUsername) + '" placeholder="Preferred username" disabled>' +
+          '<button class="preferred-username-cancel" type="button" data-cancel-preferred-username ' +
+          'aria-label="Cancel preferred username edit">×</button></div></div>'
+        : '<span>' + escapeHtml(preferredUsername || "Preferred username not set") + "</span>";
+      var roleControl = isSuperAdmin
+        ? '<select name="role" aria-label="User role">' +
+          '<option value="Dealer"' + (user.role === "Dealer" ? " selected" : "") + '>Dealer</option>' +
+          '<option value="EndUser"' + (user.role !== "Dealer" ? " selected" : "") + '>End user</option></select>'
+        : '<span class="user-role-label">End user</span>';
+      return '<tr><td>' + preferredUsernameMarkup + '</td><td>' +
         escapeHtml(user.email || "—") + '</td><td><form id="' + formId +
         '" class="inline-user-form" data-user-form="' +
         escapeHtml(user.userId) + '"><input type="hidden" name="companyId" value="' +
-        escapeHtml(companySelect.value) + '"><select name="role" aria-label="User role">' +
-        '<option value="Dealer"' + (user.role === "Dealer" ? " selected" : "") + '>Dealer</option>' +
-        '<option value="EndUser"' + (user.role !== "Dealer" ? " selected" : "") + '>End user</option>' +
-        '</select><select name="state" aria-label="User status"><option value="active"' +
+        escapeHtml(companySelect.value) + '">' + roleControl +
+        '<select name="state" aria-label="User status"><option value="active"' +
         (user.state !== "inactive" ? " selected" : "") + '>Active</option><option value="inactive"' +
         (user.state === "inactive" ? " selected" : "") + '>Inactive</option></select>' +
+        '<span class="user-assignment-label" data-user-assignment-all' +
+        (isDealerMembership ? "" : " hidden") + '>All company flowmeters</span>' +
         '<input name="assignedDeviceIds" aria-label="Assigned device IDs" value="' +
-        escapeHtml(assigned) + '" placeholder="* for all or comma-separated IDs">' +
+        escapeHtml(assigned) + '" placeholder="* for all or comma-separated IDs"' +
+        (isDealerMembership ? " hidden disabled" : "") + '>' +
         '<button class="button small" type="submit">Save</button></form></td></tr>';
     }).join("");
+    var roleField = isSuperAdmin
+      ? '<div class="form-field"><label for="user-role-input">Role</label><select id="user-role-input" name="role">' +
+        '<option value="Dealer">Dealer</option><option value="EndUser" selected>End user</option></select></div>'
+      : '<div class="form-field"><label>Role</label><p>End user (Dealer-managed)</p></div>';
+    var description = isSuperAdmin
+      ? "Create accounts and maintain company and device access"
+      : "Create EndUsers and manage access within your company";
     app.innerHTML = [
-      pageHeadingMarkup("User Management", "Create accounts and maintain company and device access", "♙"),
+      pageHeadingMarkup("User Management", description, "♙"),
       adminError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
       '<form class="panel form-panel admin-user-create" data-admin-form="user"><h3>Create user</h3>',
       '<div class="form-field"><label for="user-name-input">Full name / Preferred username</label><input id="user-name-input" ' +
       'name="displayName" maxlength="120" required></div>',
       '<div class="form-field"><label for="user-email-input">Email address</label><input id="user-email-input" ' +
       'name="email" type="email" maxlength="254" required></div>',
-      '<div class="form-field"><label for="user-role-input">Role</label><select id="user-role-input" name="role">' +
-      '<option value="Dealer">Dealer</option><option value="EndUser">End user</option></select></div>',
+      roleField,
+      '<div id="user-device-assignment">',
       '<label class="assignment-all"><input id="user-all-devices" type="checkbox" checked> Access all flowmeters in this organization</label>',
       '<div class="form-field"><label for="user-assigned-devices">Or select assigned flowmeters</label>',
       '<select id="user-assigned-devices" name="assignedDeviceIds" multiple size="4" disabled>' +
       (options || '<option disabled>No active flowmeters</option>') + '</select></div>',
+      '</div>',
       '<button class="button primary" type="submit">Create user and send invitation</button></form>',
       '<section class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Users · ' +
       escapeHtml(companySelect.options[companySelect.selectedIndex]
@@ -1223,9 +1260,11 @@
       (adminLoading ? " disabled" : "") + '>↻ Refresh</button></div></div>' +
       '<div class="table-wrap"><table class="data-table"><thead><tr>' +
       "<th>User Name</th><th>Email Address</th><th>Role, status and assignments</th></tr></thead><tbody>" +
-      (rows || '<tr><td colspan="3">No users are assigned to this organization.</td></tr>') +
+      (rows || '<tr><td colspan="3">' +
+        (isSuperAdmin ? "No users are assigned to this organization." : "No EndUsers are assigned to this organization.") +
+        "</td></tr>") +
       "</tbody></table></div></section>",
-      '<p class="production-note">New Cognito users receive an invitation email. Deactivation disables sign-in without deleting the membership or history.</p>'
+      '<p class="production-note">New Cognito users receive an invitation email. Deactivation blocks access to this company; sign-in is disabled only when the user has no other active company memberships.</p>'
     ].join("");
   }
 
@@ -1281,10 +1320,12 @@
   }
 
   async function loadAdminUsers() {
-    if (!companySelect.value) {
+    if (!companySelect.value || !canManageCompanyUsers()) {
       adminUsers = [];
       adminDevices = [];
-      adminError = "Select or create an organization first.";
+      adminError = companySelect.value
+        ? "User management is available only for companies where your membership role is Dealer."
+        : "Select or create an organization first.";
       renderAdminUsersPage();
       return;
     }
@@ -1293,12 +1334,14 @@
     renderAdminUsersPage();
     try {
       var companyId = encodeURIComponent(companySelect.value);
-      var responses = await Promise.all([
-        apiRequest("/v1/admin/users?companyId=" + companyId),
-        apiRequest("/v1/admin/devices?companyId=" + companyId)
-      ]);
-      adminUsers = Array.isArray(responses[0].users) ? responses[0].users : [];
-      adminDevices = Array.isArray(responses[1].devices) ? responses[1].devices : [];
+      var userResponse = await apiRequest("/v1/admin/users?companyId=" + companyId);
+      adminUsers = Array.isArray(userResponse.users) ? userResponse.users : [];
+      if (isSuperAdmin) {
+        var deviceResponse = await apiRequest("/v1/admin/devices?companyId=" + companyId);
+        adminDevices = Array.isArray(deviceResponse.devices) ? deviceResponse.devices : [];
+      } else {
+        adminDevices = companyDevices();
+      }
     } catch (error) {
       adminError = error.message;
     } finally {
@@ -1333,9 +1376,9 @@
   }
 
   function loadActiveAdminPage() {
+    if (activePage === "users" && canManageCompanyUsers()) return loadAdminUsers();
     if (!isSuperAdmin) return;
     if (activePage === "devices") return loadAdminDevices();
-    if (activePage === "users") return loadAdminUsers();
     if (activePage === "settings") return loadOrganizationPreferences();
     return Promise.resolve();
   }
@@ -1383,11 +1426,18 @@
           return [company.companyId, company.companyName || company.companyId];
         });
       } else {
-        var result = await apiRequest("/v1/devices");
-        devices = Array.isArray(result.devices) ? result.devices : [];
-        companies = Array.from(new Map(devices.map(function (device) {
-          return [device.companyId, device.companyName || device.companyId];
-        })).entries());
+        var results = await Promise.all([
+          apiRequest("/v1/devices"),
+          apiRequest("/v1/companies")
+        ]);
+        devices = Array.isArray(results[0].devices) ? results[0].devices : [];
+        var userCompanies = Array.isArray(results[1].companies) ? results[1].companies : [];
+        companyRoles = new Map(userCompanies.map(function (company) {
+          return [company.companyId, company.role];
+        }));
+        companies = userCompanies.map(function (company) {
+          return [company.companyId, company.companyName || company.companyId];
+        });
       }
       var selectedCompany = preferredCompanyId || companySelect.value;
       companySelect.innerHTML = companies.map(function (company) {
@@ -1401,6 +1451,7 @@
         companySelect.innerHTML = '<option value="">No assigned company</option>';
       }
       companySelect.disabled = companies.length < 2;
+      updateNavigation();
 
       if (companySelect.value) {
         var cachedPreferences = preferencesByCompany.get(companySelect.value);
@@ -1491,7 +1542,8 @@
       }
       if (formType === "user") {
         var assignment = { companyId: companySelect.value };
-        if (!document.getElementById("user-all-devices").checked) {
+        var requestedRole = isSuperAdmin ? values.get("role") : "EndUser";
+        if (requestedRole !== "Dealer" && !document.getElementById("user-all-devices").checked) {
           var selectedIds = Array.from(form.querySelectorAll(
             "#user-assigned-devices option:checked")).map(function (option) { return option.value; });
           if (selectedIds.length === 0) {
@@ -1503,8 +1555,8 @@
           companyId: assignment.companyId,
           email: values.get("email"),
           displayName: values.get("displayName"),
-          role: values.get("role"),
-          assignedDeviceIds: assignment.assignedDeviceIds
+          role: requestedRole,
+          assignedDeviceIds: requestedRole === "Dealer" ? undefined : assignment.assignedDeviceIds
         });
         showToast("User invitation sent.");
         await loadAdminUsers();
@@ -1539,18 +1591,22 @@
 
   async function handleUserUpdate(form) {
     var values = new FormData(form);
-    var assignedText = String(values.get("assignedDeviceIds") || "").trim();
     var preferredUsername = String(values.get("preferredUsername") || "").trim();
     var payload = {
       companyId: values.get("companyId"),
-      role: values.get("role"),
       state: values.get("state")
     };
+    if (values.has("role")) payload.role = values.get("role");
     if (preferredUsername) payload.preferredUsername = preferredUsername;
-    if (assignedText !== "*") {
-      payload.assignedDeviceIds = assignedText
-        ? assignedText.split(",").map(function (id) { return id.trim(); }).filter(Boolean)
-        : [];
+    if (values.has("assignedDeviceIds")) {
+      var assignedText = String(values.get("assignedDeviceIds") || "").trim();
+      if (assignedText === "*") {
+        payload.assignedDeviceIds = null;
+      } else {
+        payload.assignedDeviceIds = assignedText
+          ? assignedText.split(",").map(function (id) { return id.trim(); }).filter(Boolean)
+          : [];
+      }
     }
     try {
       await apiRequest("/v1/admin/users/" + encodeURIComponent(form.dataset.userForm), "PATCH", payload);
@@ -1693,7 +1749,18 @@
       renderDeviceList();
     });
     app.addEventListener("change", function (event) {
-      if (event.target.id === "device-status-filter") {
+      if (event.target.id === "user-role-input") {
+        var assignmentPanel = document.getElementById("user-device-assignment");
+        if (assignmentPanel) assignmentPanel.hidden = event.target.value === "Dealer";
+      } else if (event.target.matches(".inline-user-form select[name='role']")) {
+        var userForm = event.target.closest(".inline-user-form");
+        var assignmentInput = userForm.querySelector("[name='assignedDeviceIds']");
+        var allCompanyLabel = userForm.querySelector("[data-user-assignment-all]");
+        var dealerMembership = event.target.value === "Dealer";
+        assignmentInput.hidden = dealerMembership;
+        assignmentInput.disabled = dealerMembership;
+        allCompanyLabel.hidden = !dealerMembership;
+      } else if (event.target.id === "device-status-filter") {
         deviceStatusFilter = event.target.value;
         renderDeviceList();
       } else if (event.target.id === "trend-device-select") {
@@ -1753,16 +1820,13 @@
       return;
     }
     isSuperAdmin = tokenIsSuperAdmin(accessToken);
+    isDealer = tokenGroups(accessToken).indexOf("Dealer") !== -1;
     var profile = userProfile(idToken || accessToken);
     document.getElementById("profile-avatar").textContent = profile.initials;
     document.getElementById("profile-name").textContent = profile.displayName;
     document.getElementById("profile-role").textContent = tokenRoleLabel(accessToken) + " · Sign out";
     document.getElementById("profile-role").hidden = false;
-    document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
-      var isAdminPage = ["devices", "users", "settings"].indexOf(item.dataset.page) !== -1;
-      item.hidden = isAdminPage && !isSuperAdmin;
-      item.disabled = isAdminPage && !isSuperAdmin;
-    });
+    updateNavigation();
 
     await loadReadings();
     refreshTimer = window.setInterval(loadReadings, 10000);

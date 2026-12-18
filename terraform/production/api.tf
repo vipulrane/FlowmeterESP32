@@ -50,6 +50,7 @@ resource "aws_iam_role_policy" "api_data" {
           "cognito-idp:AdminCreateUser",
           "cognito-idp:AdminDisableUser",
           "cognito-idp:AdminEnableUser",
+          "cognito-idp:AdminListGroupsForUser",
           "cognito-idp:AdminRemoveUserFromGroup",
           "cognito-idp:AdminUpdateUserAttributes",
           "cognito-idp:ListUsers"
@@ -133,6 +134,14 @@ resource "aws_apigatewayv2_integration" "api" {
 resource "aws_apigatewayv2_route" "devices" {
   api_id             = aws_apigatewayv2_api.http.id
   route_key          = "GET /v1/devices"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "companies" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/companies"
   target             = "integrations/${aws_apigatewayv2_integration.api.id}"
   authorization_type = "JWT"
   authorizer_id      = aws_apigatewayv2_authorizer.cognito.id

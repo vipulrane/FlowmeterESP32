@@ -6,7 +6,7 @@ This is a new Terraform root. It does not import, rename, or modify resources ma
 
 - Cognito User Pool hosted sign-in (public SPA client; no Identity Pool or guest role)
 - API Gateway HTTP API with a Cognito JWT authorizer and request throttling
-- Java 17 Lambda API for tenant-scoped device/history reads and SuperAdmin provisioning
+- Java 17 Lambda API for tenant-scoped device/history reads, SuperAdmin provisioning, and company-scoped Dealer user management
 - Separate company, organization-preferences, device registry, membership, summary, and alarm DynamoDB tables
 - AWS IoT Basic Ingest rules for 10-second telemetry readings and immediate alarms
 - Buffered Firehose delivery to a private, versioned S3 summary archive with a 10-year lifecycle. Dynamic partitioning requires a 64 MiB minimum buffer; the configured 15-minute interval controls low-volume delivery latency.
@@ -32,7 +32,8 @@ For a first dev deployment, localhost callback/origin values are provided. After
 - Publish telemetry every 10 seconds to the exact output `iot_basic_ingest_topic`; publish alarm events to `iot_basic_ingest_alarm_topic`.
 - Summary records use `eventTimeMs`, `currentFlowRate`, `avgFlowRate`, `minFlowRate`, `maxFlowRate`, `totalizer`, `totalizerDelta`, `avgVelocity`, `flowUnit`, `volumeUnit`, `epdAlarm`, `excitationAlarm`, `alarmCount`, `sampleCount`, `sequence`, `dataQuality`, `networkType`, and `signalDbm`. `currentFlowRate` is the latest Modbus reading at publication time; `avgFlowRate` remains the average of readings buffered in that summary. `networkType` is `wifi`, `cellular`, or `unknown`; `signalDbm` is the latest link RSSI in dBm, with `-127` meaning unavailable. Update and flash the firmware before relying on current flow, connection type, or signal indicators. The IoT Rule takes the trusted `deviceId` from the attached Thing's MQTT client ID, not the payload.
 - Seed the registry and memberships through a reviewed administrative provisioning process. Membership partition key `userId` is the Cognito `sub`; sort key is `companyId`. Set `assignedDeviceIds` to a DynamoDB string set/list for limited device scope; omit it only for company-wide membership.
-- Dashboard administration routes require the signed Cognito `SuperAdmin` group claim. They can create organizations, device registry records, Cognito Dealer/EndUser accounts and memberships, deactivate devices/users without deleting history, and save organization timezone/locale preferences. Cognito sends new-user invitation emails.
+- Organization, device registry, and preference administration routes require the signed Cognito `SuperAdmin` group claim. SuperAdmins can create organizations, device registry records, Cognito Dealer/EndUser accounts and memberships, deactivate devices/users without deleting history, and save organization timezone/locale preferences.
+- Dealer user-management routes require both the signed Cognito `Dealer` group claim and an active Dealer membership for the requested company. Dealers can create EndUsers, manage their active state and device assignments, and view that company's registered devices. They cannot create companies/devices or promote users. EndUsers have read-only access to assigned devices.
 - Existing companies can be discovered from the company directory and device registry. A device registry record does not create an AWS IoT Thing or certificate; provision those separately before connecting hardware.
 
 ### Development-only legacy telemetry bridge
@@ -43,4 +44,4 @@ This bridge represents each reading as a single-sample record (`currentFlowRate`
 
 ## API readiness limitations
 
-The API exposes authorized device lists, latest summaries, bounded recent (90-day) history/alarms, and SuperAdmin administrative routes. Dashboard analytics/reports are currently on-demand per-device views bounded to seven days. Archived S3 history retrieval, audit records, comprehensive operational alerts, and remote device commands are not implemented; history older than the recent window remains unavailable. Administration infrastructure and endpoints are local changes until reviewed Terraform plans are applied. Do not enable production customers until the remaining production acceptance gates are implemented and tested.
+The API exposes authorized company/device lists, latest summaries, bounded recent (90-day) history/alarms, SuperAdmin administration, and company-scoped Dealer user management. Dashboard analytics/reports are currently on-demand per-device views bounded to seven days. Archived S3 history retrieval, audit records, comprehensive operational alerts, and remote device commands are not implemented; history older than the recent window remains unavailable. The reviewed Dealer permission changes are deployed to `dev`; production use remains blocked until the remaining production acceptance gates are implemented and tested.

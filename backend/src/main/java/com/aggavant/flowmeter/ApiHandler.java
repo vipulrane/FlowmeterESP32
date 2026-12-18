@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUse
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreateUserRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminDisableUserRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminEnableUserRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminListGroupsForUserRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminRemoveUserFromGroupRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminUpdateUserAttributesRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AttributeType;
@@ -110,7 +111,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             Map<String, String> claims = event.getRequestContext().getAuthorizer().getJwt().getClaims();
 
             if ("GET".equals(method) && "/v1/devices".equals(path)) {
-                return json(200, Map.of("devices", listDevices(userId)));
+                return json(200, Map.of("devices", listDevices(userId, claims)));
+            }
+            if ("GET".equals(method) && "/v1/companies".equals(path)) {
+                return json(200, Map.of("companies", listUserCompanies(userId)));
             }
 
             String[] segments = path.split("/");
@@ -161,19 +165,17 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             }
             if (segments.length == 4 && "v1".equals(segments[1])
                     && "admin".equals(segments[2]) && "users".equals(segments[3])) {
-                requireSuperAdmin(claims);
                 if ("GET".equals(method)) {
-                    return listAdminUsers(event);
+                    return listAdminUsers(event, userId, claims);
                 }
                 if ("POST".equals(method)) {
-                    return createUser(event);
+                    return createUser(event, userId, claims);
                 }
             }
             if (segments.length == 5 && "v1".equals(segments[1])
                     && "admin".equals(segments[2]) && "users".equals(segments[3])) {
-                requireSuperAdmin(claims);
                 if ("PATCH".equals(method)) {
-                    return updateUser(event, requirePathId(segments[4], "User ID"));
+                    return updateUser(event, requirePathId(segments[4], "User ID"), userId, claims);
                 }
             }
             if (segments.length == 5 && "v1".equals(segments[1]) && "devices".equals(segments[2])) {
@@ -342,18 +344,27 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return json(200, Map.of("device", toPublicDeviceMap(item)));
     }
 
-    private APIGatewayV2HTTPResponse listAdminUsers(APIGatewayV2HTTPEvent event) {
+    private APIGatewayV2HTTPResponse listAdminUsers(
+            APIGatewayV2HTTPEvent event, String actorUserId, Map<String, String> claims) {
         String companyId = queryParameter(event, "companyId");
-        requireCompany(companyId);
+        requireCompanyUserManagement(actorUserId, companyId, claims);
+        boolean dealer = !isSuperAdmin(claims);
         List<Map<String, AttributeValue>> items =
                 queryCompanyItems(membershipsTable, "CompanyMembersIndex", companyId);
         List<Map<String, Object>> users = new ArrayList<>();
         for (Map<String, AttributeValue> item : items) {
+            if (dealer && !"EndUser".equals(stringValue(item.get("role")))) {
+                continue;
+            }
             Map<String, Object> user = toPublicMembershipMap(item);
             String userId = stringValue(item.get("userId"));
             if (cognito != null && userId != null) {
                 UserType cognitoUser = findCognitoUserBySub(userId);
                 if (cognitoUser == null) {
+                    continue;
+                }
+                if (dealer && (cognitoUser.username() == null
+                        || isCognitoUserInGroup(cognitoUser.username(), "SuperAdmin"))) {
                     continue;
                 }
                 if (cognitoUser.attributes() != null) {
@@ -373,21 +384,33 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return json(200, Map.of("users", users));
     }
 
-    private APIGatewayV2HTTPResponse createUser(APIGatewayV2HTTPEvent event) {
+    private APIGatewayV2HTTPResponse createUser(
+            APIGatewayV2HTTPEvent event, String actorUserId, Map<String, String> claims) {
         if (cognito == null) {
             throw new IllegalStateException("Cognito administration is not configured");
         }
+        boolean superAdmin = isSuperAdmin(claims);
         Map<String, Object> body = requestBody(event);
         rejectUnknownFields(body, Set.of(
                 "companyId", "email", "displayName", "role", "assignedDeviceIds"));
         String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
-        requireCompany(companyId);
+        requireCompanyUserManagement(actorUserId, companyId, claims);
         String email = requiredString(body, "email", 254).toLowerCase(java.util.Locale.ROOT);
         if (!EMAIL_PATTERN.matcher(email).matches()) {
             throw new BadRequestException("'email' must be a valid email address");
         }
         String displayName = optionalString(body, "displayName", 120);
-        String role = validUserRole(requiredString(body, "role", 32));
+        String role = superAdmin
+                ? validUserRole(requiredString(body, "role", 32))
+                : body.containsKey("role")
+                        ? validUserRole(requiredString(body, "role", 32))
+                        : "EndUser";
+        if (!superAdmin && !"EndUser".equals(role)) {
+            throw new ForbiddenException();
+        }
+        if ("Dealer".equals(role) && body.containsKey("assignedDeviceIds")) {
+            throw new BadRequestException("Device assignments are only supported for EndUsers");
+        }
         Set<String> assignedDeviceIds = assignedIdsFromBody(body, companyId);
 
         List<AttributeType> attributes = new ArrayList<>();
@@ -447,14 +470,18 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         }
     }
 
-    private APIGatewayV2HTTPResponse updateUser(APIGatewayV2HTTPEvent event, String userId) {
+    private APIGatewayV2HTTPResponse updateUser(
+            APIGatewayV2HTTPEvent event, String userId, String actorUserId, Map<String, String> claims) {
         if (cognito == null) {
             throw new IllegalStateException("Cognito administration is not configured");
         }
+        boolean superAdmin = isSuperAdmin(claims);
         Map<String, Object> body = requestBody(event);
-        rejectUnknownFields(body, Set.of(
-                "companyId", "displayName", "role", "state", "assignedDeviceIds", "preferredUsername"));
+        rejectUnknownFields(body, superAdmin
+                ? Set.of("companyId", "displayName", "role", "state", "assignedDeviceIds", "preferredUsername")
+                : Set.of("companyId", "state", "assignedDeviceIds"));
         String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
+        requireCompanyUserManagement(actorUserId, companyId, claims);
         Map<String, AttributeValue> existingMembership = dynamo.getItem(GetItemRequest.builder()
                 .tableName(membershipsTable)
                 .key(Map.of(
@@ -474,6 +501,9 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             username = stringValue(membership.get("email"));
         }
         String oldRole = stringValue(membership.get("role"));
+        if (!superAdmin && !"EndUser".equals(oldRole)) {
+            throw new ForbiddenException();
+        }
         if (oldRole != null && !Set.of("Dealer", "EndUser").contains(oldRole)) {
             throw new BadRequestException("This membership role cannot be changed from the dashboard");
         }
@@ -481,6 +511,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         String newRole = body.containsKey("role")
                 ? validUserRole(requiredString(body, "role", 32))
                 : (oldRole == null ? "EndUser" : oldRole);
+        boolean dealerToEndUser = "Dealer".equals(currentRole) && "EndUser".equals(newRole);
         String oldState = stringValue(membership.get("state"));
         if (oldState == null) oldState = "active";
         String newState = body.containsKey("state") ? requiredString(body, "state", 16) : oldState;
@@ -490,12 +521,31 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         String newName = body.containsKey("displayName")
                 ? optionalString(body, "displayName", 120)
                 : stringValue(membership.get("displayName"));
-        Set<String> newAssignedIds = body.containsKey("assignedDeviceIds")
-                ? assignedIdsFromBody(body, companyId)
-                : assignedDeviceIds(membership.get("assignedDeviceIds"));
+        if ("Dealer".equals(newRole) && body.containsKey("assignedDeviceIds")) {
+            throw new BadRequestException("Device assignments are only supported for EndUsers");
+        }
+        Set<String> newAssignedIds;
+        if ("Dealer".equals(newRole)
+                || (dealerToEndUser && !body.containsKey("assignedDeviceIds"))) {
+            newAssignedIds = null;
+        } else if (body.containsKey("assignedDeviceIds")) {
+            newAssignedIds = assignedIdsFromBody(body, companyId);
+        } else {
+            newAssignedIds = assignedDeviceIds(membership.get("assignedDeviceIds"));
+        }
         String preferredUsername = body.containsKey("preferredUsername")
                 ? requiredString(body, "preferredUsername", 128)
                 : null;
+
+        if (!superAdmin) {
+            String cognitoUsername = username == null
+                    ? findCognitoUsernameBySub(userId)
+                    : username;
+            if (isCognitoUserInGroup(cognitoUsername, "SuperAdmin")) {
+                throw new ForbiddenException();
+            }
+            username = cognitoUsername;
+        }
 
         if (body.containsKey("role") && !newRole.equals(currentRole)) {
             if (username == null) {
@@ -504,9 +554,14 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             }
             cognito.adminAddUserToGroup(AdminAddUserToGroupRequest.builder()
                     .userPoolId(userPoolId).username(username).groupName(newRole).build());
-            if (oldRole != null) {
+            String roleToRemove = oldRole == null ? "EndUser" : oldRole;
+            boolean anotherMembershipHasOldRole = queryAllUserMemberships(userId).stream()
+                    .anyMatch(item -> !companyId.equals(stringValue(item.get("companyId")))
+                            && roleToRemove.equals(stringValue(item.get("role")))
+                            && !"inactive".equals(stringValue(item.get("state"))));
+            if (!anotherMembershipHasOldRole) {
                 cognito.adminRemoveUserFromGroup(AdminRemoveUserFromGroupRequest.builder()
-                        .userPoolId(userPoolId).username(username).groupName(oldRole).build());
+                        .userPoolId(userPoolId).username(username).groupName(roleToRemove).build());
             }
         }
         if (!oldState.equals(newState)) {
@@ -547,7 +602,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         } else {
             membership.put("displayName", stringAttribute(newName));
         }
-        if (body.containsKey("assignedDeviceIds")) {
+        if ("Dealer".equals(newRole) || dealerToEndUser || body.containsKey("assignedDeviceIds")) {
             if (newAssignedIds == null) {
                 membership.remove("assignedDeviceIds");
             } else {
@@ -584,6 +639,18 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                                 && userId.equals(attribute.value())))
                 .findFirst()
                 .orElse(null);
+    }
+
+    private boolean isCognitoUserInGroup(String username, String groupName) {
+        if (username == null || username.isBlank()) {
+            throw new BadRequestException("Cognito username is required for this user operation");
+        }
+        var response = cognito.adminListGroupsForUser(AdminListGroupsForUserRequest.builder()
+                        .userPoolId(userPoolId)
+                        .username(username)
+                        .build());
+        return response.groups() != null && response.groups().stream()
+                .anyMatch(group -> groupName.equals(group.groupName()));
     }
 
     private APIGatewayV2HTTPResponse getPreferences(String companyId) {
@@ -732,6 +799,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private Set<String> assignedIdsFromBody(Map<String, Object> body, String companyId) {
         if (!body.containsKey("assignedDeviceIds")) return null;
         Object raw = body.get("assignedDeviceIds");
+        if (raw == null) return null;
         if (!(raw instanceof List<?> values)) {
             throw new BadRequestException("'assignedDeviceIds' must be an array");
         }
@@ -820,6 +888,14 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     }
 
     private static boolean isSuperAdmin(Map<String, String> claims) {
+        return hasCognitoGroup(claims, "SuperAdmin");
+    }
+
+    private static boolean isDealer(Map<String, String> claims) {
+        return hasCognitoGroup(claims, "Dealer");
+    }
+
+    private static boolean hasCognitoGroup(Map<String, String> claims, String expectedGroup) {
         String groupClaim = claims == null ? null : claims.get("cognito:groups");
         if (groupClaim == null || groupClaim.isBlank()) return false;
         String normalized = groupClaim
@@ -829,9 +905,31 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 .replace('\'', ' ')
                 .trim();
         for (String group : normalized.split("[,\\s]+")) {
-            if ("SuperAdmin".equals(group)) return true;
+            if (expectedGroup.equals(group)) return true;
         }
         return false;
+    }
+
+    private void requireCompanyUserManagement(
+            String actorUserId, String companyId, Map<String, String> claims) {
+        if (isSuperAdmin(claims)) {
+            requireCompany(companyId);
+            return;
+        }
+        if (!isDealer(claims)) {
+            throw new ForbiddenException();
+        }
+        List<Map<String, AttributeValue>> memberships = query(
+                membershipsTable, "userId", actorUserId, "companyId", companyId, null, true);
+        if (memberships.isEmpty()
+                || "inactive".equals(stringValue(memberships.get(0).get("state")))
+                || !"Dealer".equals(stringValue(memberships.get(0).get("role")))) {
+            throw new ForbiddenException();
+        }
+        requireCompany(companyId);
+        if (cognito == null) {
+            throw new IllegalStateException("Cognito administration is not configured");
+        }
     }
 
     private static Map<String, Object> toPublicCompanyMap(Map<String, AttributeValue> item) {
@@ -919,7 +1017,41 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         }
     }
 
-    private List<Map<String, Object>> listDevices(String userId) {
+    private List<Map<String, Object>> listUserCompanies(String userId) {
+        List<Map<String, AttributeValue>> memberships = queryAllUserMemberships(userId);
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Map<String, AttributeValue> membership : memberships) {
+            if ("inactive".equals(stringValue(membership.get("state")))) {
+                continue;
+            }
+            String companyId = stringValue(membership.get("companyId"));
+            if (companyId == null) {
+                continue;
+            }
+            String companyName = stringValue(membership.get("companyName"));
+            if (companyName == null) {
+                Map<String, AttributeValue> company = dynamo.getItem(GetItemRequest.builder()
+                        .tableName(companiesTable)
+                        .key(Map.of("companyId", stringAttribute(companyId)))
+                        .consistentRead(true)
+                        .build()).item();
+                if (company != null) {
+                    companyName = stringValue(company.get("companyName"));
+                }
+            }
+            Map<String, Object> publicCompany = new HashMap<>();
+            publicCompany.put("companyId", companyId);
+            publicCompany.put("companyName", companyName == null ? companyId : companyName);
+            String role = stringValue(membership.get("role"));
+            if (role != null) {
+                publicCompany.put("role", role);
+            }
+            result.add(publicCompany);
+        }
+        return result;
+    }
+
+    private List<Map<String, Object>> listDevices(String userId, Map<String, String> claims) {
         List<Map<String, AttributeValue>> memberships = query(
                 membershipsTable, "userId", userId, null, null, null, true);
         List<Map<String, Object>> result = new ArrayList<>();
@@ -932,7 +1064,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             if (companyId == null) {
                 continue;
             }
-            Set<String> assignedIds = assignedDeviceIds(membership.get("assignedDeviceIds"));
+            Set<String> assignedIds = isDealer(claims)
+                    && "Dealer".equals(stringValue(membership.get("role")))
+                    ? null
+                    : assignedDeviceIds(membership.get("assignedDeviceIds"));
             Map<String, AttributeValue> values = Map.of(":companyId", AttributeValue.builder().s(companyId).build());
             Map<String, AttributeValue> lastKey = null;
             do {
@@ -988,6 +1123,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         }
         if ("inactive".equals(stringValue(memberships.get(0).get("state")))) {
             throw new ForbiddenException();
+        }
+        if (isDealer(claims)
+                && "Dealer".equals(stringValue(memberships.get(0).get("role")))) {
+            return;
         }
         Set<String> assignedIds = assignedDeviceIds(memberships.get(0).get("assignedDeviceIds"));
         if (!TenantScope.allowsDevice(assignedIds, deviceId)) {

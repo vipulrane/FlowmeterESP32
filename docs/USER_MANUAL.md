@@ -79,15 +79,15 @@ graph TD
 
 | Feature / Action | Super Admin | Dealer | End User (Client) |
 | :--- | :---: | :---: | :---: |
-| **View Live Flow Telemetry & Gauges** | ✅ All Meters | ✅ Assigned Meters | ✅ Assigned Meters |
-| **Export CSV & Print PDF Consumption Reports** | ✅ All Meters | ✅ Assigned Meters | ✅ Assigned Meters |
-| **Track SIM Validity & Log Recharges** | ✅ All SIMs | ✅ Assigned SIMs | ❌ Hidden |
-| **Onboard New Flowmeters / Gateways** | ✅ Yes | ❌ Read-Only | ❌ Hidden |
-| **Onboard Dealers & Territory Mapping** | ✅ Yes | ❌ Hidden | ❌ Hidden |
-| **Create End User Accounts (Max 5/client)** | ✅ Yes | ✅ Yes | ❌ Hidden |
-| **Grant Temporary Calibration Access** | ✅ Yes | ✅ Yes (Assigned) | ❌ Hidden |
-| **Calibrate Modbus Registers / Damping** | ✅ Always | ⏳ Only with Grant | ⏳ Only with Grant |
-| **White-Label Branding (Logo / Accent Color)** | ✅ Yes | ❌ Hidden | ❌ Hidden |
+| **View readings, history, alarms, and reports** | ✅ Across organizations | ✅ Devices in active Dealer companies | ✅ Assigned devices only |
+| **Create and manage EndUser accounts** | ✅ | ✅ Only in active Dealer companies | ❌ |
+| **Assign devices to EndUsers** | ✅ Company devices | ✅ Devices registered to the Dealer's company | ❌ |
+| **Activate or deactivate EndUsers** | ✅ | ✅ Only in active Dealer companies | ❌ |
+| **Create Dealer accounts or change membership roles** | ✅ | ❌ | ❌ |
+| **Create companies or register/deactivate devices** | ✅ | ❌ | ❌ |
+| **Change organization display settings** | ✅ | ❌ | ❌ |
+
+Dealer permissions require both the Cognito Dealer group and an active Dealer membership for the selected company. EndUsers have read-only access to the devices assigned to their active company membership.
 
 ---
 
@@ -133,28 +133,24 @@ aws cognito-idp admin-add-user-to-group `
 
 ### A. How to Add a New Dealer (Super Admin Workflow)
 1. Log in to the Cloud Dashboard as **Super Admin**.
-2. Click on the **User Management** tab.
-3. Click the **`+ Add Dealer`** button in the top right.
-4. Enter:
-   * **Dealer Name:** e.g. `Apex Industrial Systems`
-   * **Dealer Admin Email:** e.g. `sales@apex-ind.com`
-   * **Territory / Region:** e.g. `Gujarat & Maharashtra`
-5. Click **Add Dealer**. The dealer is immediately provisioned and listed with a **0 / 5 Clients** counter.
+2. Select the company the Dealer will administer.
+3. Open **User Management** and create a user.
+4. Enter the Dealer's full name and email address, then select **Dealer** as the role.
+5. Send the invitation. The Dealer can manage EndUsers and view devices only in the company where they have an active Dealer membership.
 
 ---
 
-### B. How to Create an End User (Dealer or Super Admin Workflow)
-1. Switch to or log in as **Dealer**.
-2. Click on the **User Management** tab.
-3. Click the **`+ Add User`** button.
-4. Fill in:
+### B. How to Create an EndUser (Dealer or Super Admin Workflow)
+1. Log in as a **Dealer** or **Super Admin** and select the company to manage.
+2. Open **User Management** and create a user.
+3. Fill in:
    * **Full Name:** e.g. `Rajesh Patel`
    * **Email Address:** e.g. `rajesh@avenzatextiles.com`
-   * **Company / Factory Name:** e.g. `Avenza Textiles Ltd`
-   * **Role:** `End User (Live Monitoring & Reports)`
-5. Click **Create User**.
+   * **Assigned Flowmeters:** choose registered devices in the selected company, or allow access to all devices there.
+   * A Dealer-created account is always an **EndUser**; only Super Admin can select the role.
+4. Click **Create user and send invitation**.
    > [!NOTE]
-   > The system automatically enforces the **5-user quota per client** to prevent unauthorized seat sharing.
+   > The account is created in Cognito and receives an invitation email. Deactivating an EndUser blocks access to that company but preserves the membership and history.
 
 ---
 

@@ -27,10 +27,11 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 - The page polls the device list and each device's latest reading every 10 seconds.
 - The trend is built from up to 60 readings held in browser memory. It is not a historical backend chart and resets when the page is reloaded.
 - The Flowmeters page, single-device Analytics page, and Reports page are wired to authorized API data. History is on-demand, bounded to one device and at most seven days; CSV and browser print/PDF exports include only API results.
-- The SuperAdmin-only Device Management, User Management, and organization display preference pages are deployed to dev. They create organizations and registry entries, invite Cognito Dealer/EndUser accounts, manage membership/device assignment and active state, deactivate/reactivate devices, and save timezone/locale preferences.
+- SuperAdmin-only Device Management and organization display preferences are deployed to dev. User Management is available to SuperAdmins and to Dealers only for companies where they have an active Dealer membership.
+- Dealers can create EndUsers, update their active state, and assign devices registered to that company. Dealer device/history access is company-wide; EndUsers have read-only access to assigned devices. Dealers cannot create companies/devices or change roles.
 - A device registry entry does not provision its AWS IoT Thing or unique certificate; that remains a separate reviewed provisioning step. User invitations are sent through Cognito email.
-- Backend tests cover authorization before database access, tenant/device boundaries, inactive user/device denial, SuperAdmin route protection, public-field filtering, membership restrictions, organization/device/user provisioning and editing, and preference validation. All 18 backend unit tests pass.
-- The administration UI, API routes, new DynamoDB tables, SuperAdmin claim parsing, and device-edit fix are deployed to dev. Local dashboard work adds connection-type, signal-strength, and latest-flow indicators; the production telemetry pipeline needs the matching firmware and IoT Rule update before devices can report those fields.
+- Backend tests cover authorization before database access, tenant/device boundaries, Dealer company scoping, EndUser provisioning and assignments, SuperAdmin protection, public-field filtering, organization/device/user provisioning and editing, and preference validation. All 30 backend tests pass.
+- The Dealer permission changes, authenticated company-discovery route, Cognito group-read permission, and dashboard UI are deployed to dev. Local dashboard work adds connection-type, signal-strength, and latest-flow indicators; the production telemetry pipeline needs the matching firmware and IoT Rule update before devices can report those fields.
 
 ### Backend and AWS
 
@@ -40,15 +41,15 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
   - `GET /v1/devices/{deviceId}/latest`
   - `GET /v1/devices/{deviceId}/telemetry`
   - `GET /v1/devices/{deviceId}/alarms`
-- The dev API includes SuperAdmin-only organization, device registry, user/membership, and organization preference routes. Company and preferences tables and Cognito IAM permissions are deployed.
-- Device access is checked against the signed-in Cognito user and membership/device assignments. Telemetry and alarm history are bounded to the recent 90-day window; archived S3 history is not available through the API.
+- The dev API includes SuperAdmin-only organization, device registry, and organization preference routes; user/membership routes allow SuperAdmins or Dealers with an active Dealer membership in the selected company. `GET /v1/companies` returns only the signed-in user's active company memberships.
+- Device access is checked against the signed-in Cognito user and active company membership. Dealer memberships can access that company's devices; EndUser memberships are constrained by device assignments. Telemetry and alarm history are bounded to the recent 90-day window; archived S3 history is not available through the API.
 - Terraform plans and applies for the dashboard were limited to expected S3 object updates. The production dashboard JavaScript and stylesheet were fetched successfully from CloudFront.
 
 ## Immediate next steps
 
-1. Deploy the tested device-edit backend fix after reviewing that the dev Terraform plan updates only the Lambda and destroys no resources.
-2. Sign in with a SuperAdmin account and verify device edits, company discovery, user invitations/assignments/deactivation, and preference persistence against dev.
-4. Verify tenant isolation and inactive-device/user denial with real Cognito accounts before granting access to customers.
+1. Sign in with Dealer and EndUser Cognito accounts and verify company-scoped user management, assigned-device access, and cross-company denial against dev.
+2. Sign in with a SuperAdmin account and verify device edits, user invitations/assignments/deactivation, and preference persistence against dev.
+3. Verify tenant isolation and inactive-device/user denial with real Cognito accounts before granting access to customers.
 5. Verify end-to-end telemetry: ESP32 SIM/GPRS connection -> AWS IoT publish -> IoT Rule/DynamoDB -> API latest endpoint -> dashboard refresh. Check device certificates, Thing/client ID, AWS IoT endpoint/region, topic, and policy if the readings do not arrive.
 6. Build and flash the intended firmware source, then verify actual 10-second readings and cellular/AWS connectivity with device logs. Keep the untracked C: flash-source copy synchronized with the repository firmware.
 7. Run an end-to-end pilot and inspect AWS costs before increasing device count.
