@@ -391,6 +391,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         attributes.add(AttributeType.builder().name("email").value(email).build());
         if (displayName != null) {
             attributes.add(AttributeType.builder().name("name").value(displayName).build());
+            attributes.add(AttributeType.builder()
+                    .name("preferred_username")
+                    .value(displayName)
+                    .build());
         }
         var created = cognito.adminCreateUser(AdminCreateUserRequest.builder()
                 .userPoolId(userPoolId)
@@ -416,6 +420,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             membership.put("username", stringAttribute(email));
             membership.put("email", stringAttribute(email));
             putIfPresent(membership, "displayName", displayName);
+            putIfPresent(membership, "preferredUsername", displayName);
             membership.put("role", stringAttribute(role));
             membership.put("state", stringAttribute("active"));
             if (assignedDeviceIds != null) {

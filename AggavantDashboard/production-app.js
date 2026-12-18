@@ -1187,7 +1187,7 @@
       pageHeadingMarkup("User Management", "Create accounts and maintain company and device access", "♙"),
       adminError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
       '<form class="panel form-panel admin-user-create" data-admin-form="user"><h3>Create user</h3>',
-      '<div class="form-field"><label for="user-name-input">Full name</label><input id="user-name-input" ' +
+      '<div class="form-field"><label for="user-name-input">Full name / Preferred username</label><input id="user-name-input" ' +
       'name="displayName" maxlength="120" required></div>',
       '<div class="form-field"><label for="user-email-input">Email address</label><input id="user-email-input" ' +
       'name="email" type="email" maxlength="254" required></div>',

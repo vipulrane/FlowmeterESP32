@@ -489,9 +489,12 @@ class ApiHandlerSecurityTest {
 
         assertEquals(201, response.getStatusCode());
         assertEquals("operator@example.com", cognitoCreate.get().username());
+        assertTrue(cognitoCreate.get().userAttributes().stream().anyMatch(attribute ->
+                "preferred_username".equals(attribute.name()) && "Operator".equals(attribute.value())));
         assertEquals("EndUser", cognitoGroup.get().groupName());
         assertEquals("user-2", written.get().item().get("userId").s());
         assertEquals("company-1", written.get().item().get("companyId").s());
+        assertEquals("Operator", written.get().item().get("preferredUsername").s());
         assertEquals(Set.of("meter-1"), Set.copyOf(written.get().item().get("assignedDeviceIds").ss()));
     }
 
