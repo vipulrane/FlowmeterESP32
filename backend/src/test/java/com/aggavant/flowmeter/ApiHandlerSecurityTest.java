@@ -11,7 +11,11 @@ import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUse
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUserToGroupResponse;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreateUserRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreateUserResponse;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminUpdateUserAttributesRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminUpdateUserAttributesResponse;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AttributeType;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.ListUsersRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.ListUsersResponse;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.UserType;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -371,6 +375,65 @@ class ApiHandlerSecurityTest {
         assertEquals(200, response.getStatusCode());
         assertEquals("active", written.get().item().get("state").s());
         assertFalse(cognitoChanged.get());
+    }
+
+    @Test
+    void superAdminCanSetPreferredUsernameForLegacyMembershipByCognitoSubject() {
+        Map<String, AttributeValue> membership = Map.of(
+                "userId", AttributeValue.builder().s("user-1").build(),
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "role", AttributeValue.builder().s("EndUser").build(),
+                "state", AttributeValue.builder().s("active").build());
+        AtomicReference<PutItemRequest> written = new AtomicReference<>();
+        AtomicReference<ListUsersRequest> cognitoLookup = new AtomicReference<>();
+        AtomicReference<AdminUpdateUserAttributesRequest> cognitoUpdate = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(membership).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        written.set((PutItemRequest) arguments[0]);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        CognitoIdentityProviderClient cognito = (CognitoIdentityProviderClient) Proxy.newProxyInstance(
+                CognitoIdentityProviderClient.class.getClassLoader(),
+                new Class<?>[] { CognitoIdentityProviderClient.class },
+                (proxy, method, arguments) -> {
+                    if ("listUsers".equals(method.getName())) {
+                        cognitoLookup.set((ListUsersRequest) arguments[0]);
+                        return ListUsersResponse.builder().users(UserType.builder()
+                                .username("legacy-cognito-username")
+                                .attributes(AttributeType.builder().name("sub").value("user-1").build())
+                                .build()).build();
+                    }
+                    if ("adminUpdateUserAttributes".equals(method.getName())) {
+                        cognitoUpdate.set((AdminUpdateUserAttributesRequest) arguments[0]);
+                        return AdminUpdateUserAttributesResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected Cognito operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, cognito, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/users/user-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"companyId\":\"company-1\",\"preferredUsername\":\"operator-vipul\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(200, response.getStatusCode());
+        assertTrue(response.getBody().contains("\"preferredUsername\":\"operator-vipul\""));
+        assertEquals("sub = \"user-1\"", cognitoLookup.get().filter());
+        assertEquals("legacy-cognito-username", cognitoUpdate.get().username());
+        assertEquals("preferred_username", cognitoUpdate.get().userAttributes().get(0).name());
+        assertEquals("operator-vipul", cognitoUpdate.get().userAttributes().get(0).value());
+        assertEquals("legacy-cognito-username", written.get().item().get("username").s());
+        assertEquals("operator-vipul", written.get().item().get("preferredUsername").s());
     }
 
     @Test

@@ -1155,13 +1155,18 @@
       return '<option value="' + escapeHtml(device.deviceId) + '">' +
         escapeHtml(device.name || device.deviceId) + " · " + escapeHtml(device.deviceId) + "</option>";
     }).join("");
-    var rows = adminUsers.map(function (user) {
+    var rows = adminUsers.map(function (user, index) {
       var assigned = Array.isArray(user.assignedDeviceIds)
         ? user.assignedDeviceIds.join(", ")
         : "*";
+      var formId = "admin-user-form-" + index;
       return '<tr><td><strong>' + escapeHtml(user.displayName || user.email || user.userId) +
-        "</strong><br>" + escapeHtml(user.email || user.userId) + "</td><td>" +
-        escapeHtml(user.userId) + '</td><td><form class="inline-user-form" data-user-form="' +
+        "</strong><br>" + escapeHtml(user.email || user.userId) +
+        '<br><input class="preferred-username-input" form="' + formId +
+        '" name="preferredUsername" aria-label="Preferred username" maxlength="128" value="' +
+        escapeHtml(user.preferredUsername || "") + '" placeholder="Preferred username"></td><td>' +
+        escapeHtml(user.userId) + '</td><td><form id="' + formId +
+        '" class="inline-user-form" data-user-form="' +
         escapeHtml(user.userId) + '"><input type="hidden" name="companyId" value="' +
         escapeHtml(companySelect.value) + '"><select name="role" aria-label="User role">' +
         '<option value="Dealer"' + (user.role === "Dealer" ? " selected" : "") + '>Dealer</option>' +
@@ -1511,11 +1516,13 @@
   async function handleUserUpdate(form) {
     var values = new FormData(form);
     var assignedText = String(values.get("assignedDeviceIds") || "").trim();
+    var preferredUsername = String(values.get("preferredUsername") || "").trim();
     var payload = {
       companyId: values.get("companyId"),
       role: values.get("role"),
       state: values.get("state")
     };
+    if (preferredUsername) payload.preferredUsername = preferredUsername;
     if (assignedText !== "*") {
       payload.assignedDeviceIds = assignedText
         ? assignedText.split(",").map(function (id) { return id.trim(); }).filter(Boolean)

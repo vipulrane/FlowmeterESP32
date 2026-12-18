@@ -50,7 +50,9 @@ resource "aws_iam_role_policy" "api_data" {
           "cognito-idp:AdminCreateUser",
           "cognito-idp:AdminDisableUser",
           "cognito-idp:AdminEnableUser",
-          "cognito-idp:AdminRemoveUserFromGroup"
+          "cognito-idp:AdminRemoveUserFromGroup",
+          "cognito-idp:AdminUpdateUserAttributes",
+          "cognito-idp:ListUsers"
         ]
         Resource = [aws_cognito_user_pool.users.arn]
       },

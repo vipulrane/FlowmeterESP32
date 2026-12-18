@@ -13,8 +13,10 @@ import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreate
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminDisableUserRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminEnableUserRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminRemoveUserFromGroupRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminUpdateUserAttributesRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AttributeType;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.DeliveryMediumType;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.ListUsersRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.UsernameExistsException;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -423,7 +425,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         }
         Map<String, Object> body = requestBody(event);
         rejectUnknownFields(body, Set.of(
-                "companyId", "displayName", "role", "state", "assignedDeviceIds"));
+                "companyId", "displayName", "role", "state", "assignedDeviceIds", "preferredUsername"));
         String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
         Map<String, AttributeValue> existingMembership = dynamo.getItem(GetItemRequest.builder()
                 .tableName(membershipsTable)
@@ -463,6 +465,9 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         Set<String> newAssignedIds = body.containsKey("assignedDeviceIds")
                 ? assignedIdsFromBody(body, companyId)
                 : assignedDeviceIds(membership.get("assignedDeviceIds"));
+        String preferredUsername = body.containsKey("preferredUsername")
+                ? requiredString(body, "preferredUsername", 128)
+                : null;
 
         if (body.containsKey("role") && !newRole.equals(currentRole)) {
             if (username == null) {
@@ -491,6 +496,22 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             }
         }
 
+        if (preferredUsername != null) {
+            String cognitoUsername = username == null
+                    ? findCognitoUsernameBySub(userId)
+                    : username;
+            cognito.adminUpdateUserAttributes(AdminUpdateUserAttributesRequest.builder()
+                    .userPoolId(userPoolId)
+                    .username(cognitoUsername)
+                    .userAttributes(AttributeType.builder()
+                            .name("preferred_username")
+                            .value(preferredUsername)
+                            .build())
+                    .build());
+            membership.put("username", stringAttribute(cognitoUsername));
+            membership.put("preferredUsername", stringAttribute(preferredUsername));
+        }
+
         membership.put("role", stringAttribute(newRole));
         membership.put("state", stringAttribute(newState));
         if (newName == null) {
@@ -511,6 +532,24 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 .conditionExpression("attribute_exists(userId) AND attribute_exists(companyId)")
                 .build());
         return json(200, Map.of("user", toPublicMembershipMap(membership)));
+    }
+
+    private String findCognitoUsernameBySub(String userId) {
+        return cognito.listUsers(ListUsersRequest.builder()
+                        .userPoolId(userPoolId)
+                        .filter("sub = \"" + userId + "\"")
+                        .limit(1)
+                        .build())
+                .users()
+                .stream()
+                .filter(user -> user.attributes() != null && user.attributes().stream()
+                        .anyMatch(attribute -> "sub".equals(attribute.name())
+                                && userId.equals(attribute.value())))
+                .map(user -> user.username())
+                .filter(username -> username != null && !username.isBlank())
+                .findFirst()
+                .orElseThrow(() -> new BadRequestException(
+                        "Cannot update preferred username because no matching Cognito user was found"));
     }
 
     private APIGatewayV2HTTPResponse getPreferences(String companyId) {
@@ -772,7 +811,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private static Map<String, Object> toPublicMembershipMap(Map<String, AttributeValue> item) {
         Map<String, Object> result = new HashMap<>();
         for (String field : Set.of(
-                "userId", "companyId", "email", "displayName", "role", "state", "assignedDeviceIds")) {
+                "userId", "companyId", "email", "displayName", "preferredUsername",
+                "role", "state", "assignedDeviceIds")) {
             if (item.containsKey(field)) result.put(field, toJavaValue(item.get(field)));
         }
         if (!result.containsKey("state")) result.put("state", "active");
