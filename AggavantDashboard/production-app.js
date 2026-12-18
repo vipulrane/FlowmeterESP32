@@ -260,9 +260,9 @@
     var displayName = fullName || email || String(claims["cognito:username"] || "Signed in");
     var initialsSource = fullName || email.split("@")[0] || String(claims["cognito:username"] || "");
     var words = initialsSource.split(/[\s._-]+/).filter(Boolean);
-    var initials = words.length > 1
+    var initials = fullName && words.length > 1
       ? words[0].charAt(0) + words[words.length - 1].charAt(0)
-      : (words[0] || "U").slice(0, 2);
+      : (words[0] || "U").charAt(0);
 
     return { displayName: displayName, initials: initials.toLocaleUpperCase() };
   }
