@@ -240,7 +240,10 @@ button { cursor: pointer; }
 .chart-area.secondary { fill: url(#chartFillCyan); }
 .chart-dot { fill: #1473ef; stroke: white; stroke-width: 2; }
 .status-content { align-items: center; display: flex; gap: 20px; justify-content: center; min-height: 165px; padding: 12px; }
-.donut { align-items: center; background: conic-gradient(#20bf67 0deg var(--online-angle, 330deg), #fa454f var(--online-angle, 330deg) 360deg); border-radius: 50%; display: flex; height: 126px; justify-content: center; position: relative; width: 126px; }
+.donut { align-items: center; background: none; border-radius: 50%; display: flex; height: 126px; justify-content: center; position: relative; width: 126px; }
+.donut-chart { height: 100%; left: 0; overflow: visible; position: absolute; top: 0; width: 100%; }
+.donut-track { fill: none; stroke: #fa454f; stroke-width: 12; }
+.donut-online { fill: none; stroke: #20bf67; stroke-width: 12; }
 .donut::after { background: white; border-radius: 50%; content: ""; height: 83px; position: absolute; width: 83px; }
 .donut-label { color: #18336f; font-size: 21px; font-weight: 700; line-height: 1.05; position: relative; text-align: center; z-index: 1; }
 .donut-label small { display: block; font-size: 10px; font-weight: 500; margin-top: 4px; }

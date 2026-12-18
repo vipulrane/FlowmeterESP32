@@ -366,6 +366,19 @@
     ].join("");
   }
 
+  function statusDonutMarkup(onlineCount, total) {
+    var radius = 54;
+    var circumference = 2 * Math.PI * radius;
+    var onlineArc = total > 0 ? circumference * onlineCount / total : 0;
+    var offlineCount = total - onlineCount;
+    return '<svg class="donut-chart" viewBox="0 0 126 126" role="img" aria-label="' +
+      escapeHtml(onlineCount + " online, " + offlineCount + " with no recent data") + '">' +
+      '<circle class="donut-track" cx="63" cy="63" r="' + radius + '"/>' +
+      '<circle class="donut-online" cx="63" cy="63" r="' + radius +
+      '" stroke-dasharray="' + onlineArc.toFixed(2) + " " + circumference.toFixed(2) +
+      '" transform="rotate(-90 63 63)"/></svg>';
+  }
+
   function liveTrend(device) {
     var samples = trendHistory.get(String(device.deviceId || "")) || [];
     if (samples.length < 2) {
@@ -869,7 +882,6 @@
       return readingIsFresh(latestByDevice.get(String(device.deviceId || "")));
     });
     var total = list.length;
-    var onlineAngle = total > 0 ? reporting.length / total * 360 : 0;
     var trendDevice = list.find(function (device) {
       return String(device.deviceId || "") === selectedTrendDeviceId;
     });
@@ -910,8 +922,8 @@
         '<div class="empty-state">No flowmeters are assigned to your account.</div>', "</div></article>",
       '<article class="panel status-panel"><div class="panel-heading"><div class="panel-title">',
       '<span class="heading-icon">▥</span>Flowmeter Status</div></div>',
-      '<div class="status-content"><div class="donut" style="--online-angle:', onlineAngle.toFixed(1),
-      'deg"><span class="donut-label">', String(total), "<small>Total</small></span></div>",
+      '<div class="status-content"><div class="donut">', statusDonutMarkup(reporting.length, total),
+      '<span class="donut-label">', String(total), "<small>Total</small></span></div>",
       '<div class="status-legend"><div class="status-row"><i class="status-dot online"></i>Online <b>',
       String(reporting.length), "</b></div><div class=\"status-row\"><i class=\"status-dot offline\"></i>",
       "No recent data <b>", String(total - reporting.length), "</b></div></div></div></article>",
