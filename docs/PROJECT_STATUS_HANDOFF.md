@@ -25,7 +25,7 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 
 - The authenticated dashboard now shows live summary cards, a flow trend, device status, recent readings, and a device overview with search, status filtering, and card/table views.
 - The page polls the device list and each device's latest reading every 10 seconds.
-- The dashboard refresh deployed on 18 December 2026 adds four summary cards, firmware-mapped flow and volume units, updated navigation/dashboard icons, and Online/Offline/Warning status based on reading freshness and active alarms. “Total Flow Today” sums same-day telemetry deltas using the organization timezone, refreshes hourly, and is shown as unavailable when records are incomplete or units differ.
+- The latest dashboard refresh adds four summary cards, firmware-mapped flow and volume units, updated navigation/dashboard icons, and Online/Offline status based only on reading freshness; alarm events remain separate. “Total Flow Today” sums same-day telemetry deltas using the organization timezone, refreshes hourly, and is shown as unavailable when records are incomplete or units differ.
 - The trend is built from up to 60 readings held in browser memory. It is not a historical backend chart and resets when the page is reloaded.
 - The Flowmeters page, single-device Analytics page, and Reports page are wired to authorized API data. History is on-demand, bounded to one device and at most seven days; CSV and browser print/PDF exports include only API results.
 - SuperAdmin-only Device Management and organization display preferences are deployed to dev. User Management is available to SuperAdmins and to Dealers only for companies where they have an active Dealer membership.
@@ -79,4 +79,4 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 
 The dev Terraform configuration has a development-only legacy telemetry bridge for the `ESP32_Flowmeter` client/topic. It is not a production ingestion path and only works when the device endpoint, account, region, certificate, and policy match this dev stack. See [terraform/production/README.md](../terraform/production/README.md) before provisioning devices.
 
-Dashboard refresh commit `fe0e781` is pushed to `Aggavant-2` and deployed to the dev CloudFront site. The deployment updated only the dashboard `index.html`, `production-app.js`, and `style.css` objects in S3; no infrastructure resources were added or destroyed. This remains a dev deployment, not a production-ready release.
+Dashboard UI commits `fe0e781` and `07a1f87` are pushed to `Aggavant-2` and deployed to the dev CloudFront site. The latest deployment updated only the `production-app.js` and `style.css` S3 objects; no infrastructure resources were added or destroyed. This remains a dev deployment, not a production-ready release.
