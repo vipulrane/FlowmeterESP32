@@ -114,7 +114,6 @@ button { cursor: pointer; }
 .avatar { align-items: center; background: #123b83; border-radius: 50%; color: white; display: inline-flex; font-size: 11px; font-weight: 700; height: 30px; justify-content: center; width: 30px; }
 .profile-button strong, .profile-button small { display: block; font-size: 10px; white-space: nowrap; }
 .profile-button small { color: #7585a1; margin-top: 2px; }
-.chevron { font-size: 17px; margin-left: 1px; }
 .menu-button { display: none; }
 .main-content { margin: 0 auto; max-width: 1760px; padding: 14px 16px 25px; }
 
@@ -341,7 +340,7 @@ button { cursor: pointer; }
   .tenant-select { margin-right: auto; }
   .tenant-select select { max-width: 156px; }
   .topbar-right { gap: 8px; }
-  .current-time, .topbar-divider, .profile-button > span:not(.avatar), .profile-button .chevron { display: none; }
+  .current-time, .topbar-divider, .profile-button > span:not(.avatar) { display: none; }
   .main-content { padding: 12px 10px 20px; }
   .page-heading { align-items: flex-start; gap: 9px; }
   .page-heading h1 { font-size: 18px; }
