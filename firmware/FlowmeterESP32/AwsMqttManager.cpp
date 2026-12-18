@@ -10,7 +10,6 @@
 #include "FlowmeterData.h"
 #include "DeviceConfig.h"
 #include "ModbusManager.h"
-#include "GsmManager.h"
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -266,6 +265,8 @@ void initAwsMqtt()
 
     connectAWS();
 }
+
+#include "GsmManager.h"
 
 /** Returns true when the PubSubClient MQTT session is connected. */
 bool isAwsMqttConnected()
