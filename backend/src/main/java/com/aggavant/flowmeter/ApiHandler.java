@@ -485,11 +485,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                     cognito.adminDisableUser(AdminDisableUserRequest.builder()
                             .userPoolId(userPoolId).username(username).build());
                 }
-            } else {
-                if (username == null) {
-                    throw new BadRequestException(
-                            "This membership cannot be reactivated until it has a Cognito username");
-                }
+            } else if (username != null) {
                 cognito.adminEnableUser(AdminEnableUserRequest.builder()
                         .userPoolId(userPoolId).username(username).build());
             }

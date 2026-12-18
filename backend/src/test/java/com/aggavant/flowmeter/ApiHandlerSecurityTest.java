@@ -331,6 +331,49 @@ class ApiHandlerSecurityTest {
     }
 
     @Test
+    void superAdminCanReactivateMembershipWithoutCognitoUsername() {
+        Map<String, AttributeValue> membership = Map.of(
+                "userId", AttributeValue.builder().s("user-1").build(),
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "role", AttributeValue.builder().s("EndUser").build(),
+                "state", AttributeValue.builder().s("inactive").build());
+        AtomicReference<PutItemRequest> written = new AtomicReference<>();
+        AtomicBoolean cognitoChanged = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(membership).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        written.set((PutItemRequest) arguments[0]);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        CognitoIdentityProviderClient cognito = (CognitoIdentityProviderClient) Proxy.newProxyInstance(
+                CognitoIdentityProviderClient.class.getClassLoader(),
+                new Class<?>[] { CognitoIdentityProviderClient.class },
+                (proxy, method, arguments) -> {
+                    cognitoChanged.set(true);
+                    return null;
+                });
+        ApiHandler handler = new ApiHandler(dynamo, cognito, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/users/user-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"companyId\":\"company-1\",\"role\":\"EndUser\",\"state\":\"active\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(200, response.getStatusCode());
+        assertEquals("active", written.get().item().get("state").s());
+        assertFalse(cognitoChanged.get());
+    }
+
+    @Test
     void superAdminUserProvisioningCreatesScopedMembershipAndCognitoGroup() {
         AtomicReference<PutItemRequest> written = new AtomicReference<>();
         AtomicReference<AdminCreateUserRequest> cognitoCreate = new AtomicReference<>();
