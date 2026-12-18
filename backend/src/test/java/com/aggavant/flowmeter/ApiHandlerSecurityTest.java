@@ -319,6 +319,9 @@ class ApiHandlerSecurityTest {
                 CognitoIdentityProviderClient.class.getClassLoader(),
                 new Class<?>[] { CognitoIdentityProviderClient.class },
                 (proxy, method, arguments) -> {
+                    if ("listUsers".equals(method.getName())) {
+                        return ListUsersResponse.builder().build();
+                    }
                     cognitoChanged.set(true);
                     return null;
                 });
@@ -337,7 +340,7 @@ class ApiHandlerSecurityTest {
     }
 
     @Test
-    void superAdminCannotChangeTheRoleOfACognitoSuperAdmin() {
+    void superAdminCannotChangeRoleOrStateOfACognitoSuperAdmin() {
         Map<String, AttributeValue> company = Map.of(
                 "companyId", AttributeValue.builder().s("company-1").build());
         Map<String, AttributeValue> membership = Map.of(
@@ -374,14 +377,20 @@ class ApiHandlerSecurityTest {
                 });
         ApiHandler handler = new ApiHandler(dynamo, cognito, "devices", "memberships",
                 "summaries", "alarms", "companies", "preferences", "pool");
-        APIGatewayV2HTTPEvent event = authorizedRequest(
+        APIGatewayV2HTTPEvent roleChange = authorizedRequest(
                 "admin-1", "/v1/admin/users/user-1", "PATCH",
                 Map.of("cognito:groups", "[\"SuperAdmin\"]"),
                 "{\"companyId\":\"company-1\",\"role\":\"Dealer\"}");
+        APIGatewayV2HTTPEvent stateChange = authorizedRequest(
+                "admin-1", "/v1/admin/users/user-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"companyId\":\"company-1\",\"state\":\"inactive\"}");
 
-        var response = handler.handleRequest(event, null);
+        var roleResponse = handler.handleRequest(roleChange, null);
+        var stateResponse = handler.handleRequest(stateChange, null);
 
-        assertEquals(403, response.getStatusCode());
+        assertEquals(403, roleResponse.getStatusCode());
+        assertEquals(403, stateResponse.getStatusCode());
         assertFalse(membershipWritten.get());
     }
 
@@ -411,6 +420,9 @@ class ApiHandlerSecurityTest {
                 CognitoIdentityProviderClient.class.getClassLoader(),
                 new Class<?>[] { CognitoIdentityProviderClient.class },
                 (proxy, method, arguments) -> {
+                    if ("listUsers".equals(method.getName())) {
+                        return ListUsersResponse.builder().build();
+                    }
                     cognitoChanged.set(true);
                     return null;
                 });

@@ -542,8 +542,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 ? requiredString(body, "preferredUsername", 128)
                 : null;
 
-        boolean roleChangeRequested = body.containsKey("role") && !newRole.equals(currentRole);
-        if (!superAdmin || roleChangeRequested) {
+        boolean protectedAccessChangeRequested =
+                (body.containsKey("role") && !newRole.equals(currentRole))
+                        || (body.containsKey("state") && !newState.equals(oldState));
+        if (!superAdmin) {
             String cognitoUsername = username == null
                     ? findCognitoUsernameBySub(userId)
                     : username;
@@ -551,6 +553,20 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 throw new ForbiddenException();
             }
             username = cognitoUsername;
+        } else if (protectedAccessChangeRequested) {
+            String cognitoUsername = username;
+            if (cognitoUsername == null) {
+                UserType cognitoUser = findCognitoUserBySub(userId);
+                if (cognitoUser != null) {
+                    cognitoUsername = cognitoUser.username();
+                    if (cognitoUsername == null || cognitoUsername.isBlank()) {
+                        throw new IllegalStateException("Cognito returned a user without a username");
+                    }
+                }
+            }
+            if (cognitoUsername != null && isCognitoUserInGroup(cognitoUsername, "SuperAdmin")) {
+                throw new ForbiddenException();
+            }
         }
 
         if (body.containsKey("role") && !newRole.equals(currentRole)) {

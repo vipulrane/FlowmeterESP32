@@ -1374,7 +1374,10 @@
         '" class="inline-user-form" data-user-form="' +
         escapeHtml(user.userId) + '"><input type="hidden" name="companyId" value="' +
         escapeHtml(companySelect.value) + '">' + roleControl +
-        '<select name="state" aria-label="User status"><option value="active"' +
+        '<select name="state" aria-label="User status"' +
+        (isCognitoSuperAdmin
+          ? ' disabled aria-disabled="true" title="Cognito SuperAdmin status cannot be changed"'
+          : "") + "><option value=\"active\"" +
         (user.state !== "inactive" ? " selected" : "") + '>Active</option><option value="inactive"' +
         (user.state === "inactive" ? " selected" : "") + '>Inactive</option></select>' +
         '<span class="user-assignment-label" data-user-assignment-all' +
@@ -1747,9 +1750,9 @@
     var values = new FormData(form);
     var preferredUsername = String(values.get("preferredUsername") || "").trim();
     var payload = {
-      companyId: values.get("companyId"),
-      state: values.get("state")
+      companyId: values.get("companyId")
     };
+    if (values.has("state")) payload.state = values.get("state");
     if (values.has("role")) payload.role = values.get("role");
     if (preferredUsername) payload.preferredUsername = preferredUsername;
     if (values.has("assignedDeviceIds")) {
