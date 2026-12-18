@@ -1450,7 +1450,7 @@
       } else {
         companySelect.innerHTML = '<option value="">No assigned company</option>';
       }
-      companySelect.disabled = companies.length < 2;
+      companySelect.disabled = companies.length === 0;
       updateNavigation();
 
       if (companySelect.value) {
