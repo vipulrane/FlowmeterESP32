@@ -513,7 +513,7 @@
     var hasTodayFlow = todayFlowState.companyId === companySelect.value &&
       todayFlowState.dateKey === timezone + "|" + range.key &&
       Number.isFinite(todayFlowState.total);
-    var latestReporting = fresh.map(function (device) {
+    var latestReporting = reporting.map(function (device) {
       return { device: device, reading: latestByDevice.get(String(device.deviceId || "")) };
     }).filter(function (entry) {
       return Number.isFinite(Number(entry.reading.timestamp));
