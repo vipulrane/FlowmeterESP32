@@ -451,7 +451,7 @@
     ].join("");
   }
 
-  function deviceMiniChart(device, online) {
+  function deviceMiniChart(online) {
     if (online) {
       var backWave = "M0 13 C18 13 18 6 38 6 C58 6 58 13 76 13 V34 H0 Z";
       var frontWave = "M0 20 C18 20 18 12 38 12 C58 12 58 20 76 20 V34 H0 Z";
@@ -464,19 +464,9 @@
         '<path transform="translate(76 0)" d="' + frontWave + '"/></g></svg>';
     }
 
-    var samples = trendHistory.get(String(device.deviceId || "")) || [];
-    if (samples.length < 2) return '<span class="mini-chart-empty">Collecting</span>';
-    var values = samples.slice(-8).map(function (sample) { return sample.currentFlowRate; });
-    var minimum = Math.min.apply(null, values);
-    var maximum = Math.max.apply(null, values);
-    var range = maximum - minimum || 1;
-    var points = values.map(function (value, index) {
-      var chartX = 2 + index * 72 / Math.max(1, values.length - 1);
-      var chartY = 26 - ((value - minimum) / range) * 20;
-      return chartX + "," + chartY;
-    }).join(" ");
-    return '<svg class="mini-chart" viewBox="0 0 76 31" aria-hidden="true">' +
-      '<polyline points="' + points + '" fill="none" stroke="#1196ff" stroke-width="2"/></svg>';
+    return '<svg class="mini-chart" viewBox="0 0 76 31" role="img" ' +
+      'aria-label="Offline flowmeter; no current flow reading">' +
+      '<line class="offline-flow-line" x1="2" y1="15.5" x2="74" y2="15.5"/></svg>';
   }
 
   function reportedNetworkType(reading) {
@@ -557,7 +547,7 @@
       '<div class="device-company">', escapeHtml(device.companyName || device.companyId || "—"), "</div>",
       '<div class="device-location">⌖ ', escapeHtml(device.plant || "Location not set"), "</div>",
       '<div class="device-reading"><div class="reading-value">', flow,
-      "<small>", escapeHtml(flowUnit(device)), "</small></div>", deviceMiniChart(device, online), "</div>",
+      "<small>", escapeHtml(flowUnit(device)), "</small></div>", deviceMiniChart(online), "</div>",
       '<div class="device-meta"><div><span>Totalizer</span><strong>', totalizer,
       '</strong></div><div><span>Last active</span><strong>',
       escapeHtml(relativeTime(timestamp)), "</strong></div></div>",
