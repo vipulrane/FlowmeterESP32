@@ -1160,22 +1160,20 @@
     }).join("");
   }
 
-  function historyControlsMarkup(includeKind) {
+  function historyControlsMarkup() {
     return '<div class="history-controls">' +
       '<label>Flowmeter<select class="filter-select" id="history-device-select" aria-label="Select flowmeter">' +
       historyDeviceOptions() + "</select></label>" +
-      (includeKind
-        ? '<label>Report type<select class="filter-select" id="history-kind-select">' +
-          '<option value="telemetry"' + (historyKind === "telemetry" ? " selected" : "") +
-          '>Flow readings</option><option value="alarms"' +
-          (historyKind === "alarms" ? " selected" : "") + '>Alarm events</option></select></label>'
-        : "") +
+      '<label>Report type<select class="filter-select" id="history-kind-select">' +
+      '<option value="telemetry"' + (historyKind === "telemetry" ? " selected" : "") +
+      '>Flow readings</option><option value="alarms"' +
+      (historyKind === "alarms" ? " selected" : "") + '>Alarm events</option></select></label>' +
       '<label>Period<select class="filter-select" id="history-range-select">' +
       '<option value="24"' + (historyRangeHours === 24 ? " selected" : "") + '>Last 24 hours</option>' +
       '<option value="168"' + (historyRangeHours === 168 ? " selected" : "") + '>Last 7 days</option>' +
       "</select></label>" +
       '<button class="button primary small" id="load-history-button" type="button">' +
-      (includeKind ? "Load report" : "Load analytics") + "</button>" +
+      "Load report</button>" +
       "</div>";
   }
 
@@ -1254,23 +1252,12 @@
     renderDeviceList();
   }
 
-  function renderAnalyticsPage() {
-    ensureHistoryDevice();
-    app.innerHTML = [
-      pageHeadingMarkup("Analytics", "On-demand flow history for one selected flowmeter", "▥"),
-      '<section class="panel history-panel"><div class="panel-heading"><div class="panel-title">',
-      "Historical analysis</div>", historyControlsMarkup(false), "</div>",
-      '<div class="panel-body history-results">', historyResultMarkup(), "</div></section>",
-      '<p class="production-note">History is limited to one selected device and seven days per request. Volume is shown only when real totalizer deltas are available.</p>'
-    ].join("");
-  }
-
   function renderReportsPage() {
     ensureHistoryDevice();
     app.innerHTML = [
       pageHeadingMarkup("Reports", "Generate a report from authorized device history", "▤"),
       '<section class="panel history-panel"><div class="panel-heading"><div class="panel-title">',
-      "Report criteria</div>", historyControlsMarkup(true),
+      "Report criteria</div>", historyControlsMarkup(),
       '<div class="view-toggle report-actions">',
       '<button class="button small" id="export-history-button" type="button"' +
         (historyResult ? "" : " disabled") + '>Export CSV</button>',
@@ -1554,8 +1541,6 @@
     });
     if (activePage === "flowmeters") {
       renderFlowmetersPage();
-    } else if (activePage === "analytics") {
-      renderAnalyticsPage();
     } else if (activePage === "reports") {
       renderReportsPage();
     } else if (activePage === "devices") {
@@ -1815,7 +1800,6 @@
       item.addEventListener("click", function () {
         if (item.disabled || item.hidden) return;
         activePage = item.dataset.page;
-        if (activePage === "analytics") historyKind = "telemetry";
         historyResult = null;
         historyError = "";
         adminError = "";

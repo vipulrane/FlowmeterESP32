@@ -9,7 +9,6 @@ let { devices, users, activities, trend, consumption, chartDates } = tenantData;
 const pageTitles = {
   dashboard: ["Dashboard", "Real-time monitoring of your flowmeters", "▥"],
   flowmeters: ["Flowmeters", "Monitor flowmeter readings across your organization", "◉"],
-  analytics: ["Analytics", "Understand flow trends and operational performance", "▥"],
   reports: ["Reports", "View and export flow monitoring reports", "▤"],
   devices: ["Device Management", "Manage your flowmeter devices", "⚙"],
   users: ["User Management", "Manage application users", "♙"],
@@ -116,7 +115,7 @@ function periodSelector() {
 }
 
 function renderDashboard() {
-  const title = activePage === "flowmeters" ? "Flowmeter Overview" : activePage === "analytics" ? "Analytics Overview" : "Flowmeter Overview";
+  const title = "Flowmeter Overview";
   return `${heading(activePage, periodSelector())}
     <section class="stats-grid" aria-label="Flowmeter summary">
       ${statCards(tenantData.dashboardStats)}
@@ -181,7 +180,7 @@ function settingsPage() {
 
 function render() {
   document.querySelectorAll(".nav-item").forEach(button => button.classList.toggle("active", button.dataset.page === activePage));
-  if (activePage === "dashboard" || activePage === "flowmeters" || activePage === "analytics") app.innerHTML = renderDashboard();
+  if (activePage === "dashboard" || activePage === "flowmeters") app.innerHTML = renderDashboard();
   else if (activePage === "devices") app.innerHTML = deviceManagement();
   else if (activePage === "reports") app.innerHTML = reportsPage();
   else if (activePage === "users") app.innerHTML = userManagement();
