@@ -205,10 +205,12 @@ button { cursor: pointer; }
 .device-reading { align-items: center; display: flex; justify-content: space-between; margin: 9px 0 8px; }
 .reading-value { color: #0965e2; font-size: 20px; font-weight: 700; letter-spacing: -.7px; line-height: 1.1; }
 .reading-value small { display: block; font-size: 10px; letter-spacing: 0; }
-.mini-chart { height: 31px; width: 76px; }
+.mini-chart { height: 68px; width: 76px; }
+.offline-chart-water { fill: #fff5f5; }
+.offline-flow-fill { fill: rgba(240,68,82,.16); }
 .offline-flow-line { stroke: #f04452; stroke-linecap: round; stroke-width: 2.5; }
-.mini-wave { border-radius: 6px; display: block; height: 31px; overflow: hidden; width: 76px; }
-.mini-wave-water { fill: #d8f3ff; }
+.mini-wave { border-radius: 6px; display: block; height: 68px; overflow: hidden; width: 76px; }
+.mini-wave-water { fill: #edf7fc; }
 .mini-wave-track { transform-box: fill-box; }
 .mini-wave-track path { transform-box: fill-box; }
 .mini-wave-track-back { animation: mini-wave-drift 6s linear infinite; fill: #49b5e8; opacity: .8; }

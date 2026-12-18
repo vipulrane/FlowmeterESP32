@@ -265,12 +265,16 @@
     return { displayName: displayName, initials: initials.toLocaleUpperCase() };
   }
 
-  function formatNumber(value, maximumFractionDigits) {
+  function formatNumber(value, maximumFractionDigits, minimumFractionDigits) {
     var number = Number(value);
     if (!Number.isFinite(number)) return "—";
-    return new Intl.NumberFormat(dateLocale, {
+    var options = {
       maximumFractionDigits: maximumFractionDigits
-    }).format(number);
+    };
+    if (Number.isFinite(minimumFractionDigits)) {
+      options.minimumFractionDigits = minimumFractionDigits;
+    }
+    return new Intl.NumberFormat(dateLocale, options).format(number);
   }
 
   function flowUnit(device) {
@@ -453,20 +457,22 @@
 
   function deviceMiniChart(online) {
     if (online) {
-      var backWave = "M0 13 C18 13 18 6 38 6 C58 6 58 13 76 13 V34 H0 Z";
-      var frontWave = "M0 20 C18 20 18 12 38 12 C58 12 58 20 76 20 V34 H0 Z";
-      return '<svg class="mini-wave" viewBox="0 0 76 34" role="img" ' +
+      var backWave = "M0 47 C18 47 18 40 38 40 C58 40 58 47 76 47 V68 H0 Z";
+      var frontWave = "M0 54 C18 54 18 46 38 46 C58 46 58 54 76 54 V68 H0 Z";
+      return '<svg class="mini-wave" viewBox="0 0 76 68" role="img" ' +
         'aria-label="Online flowmeter with animated flow">' +
-        '<rect class="mini-wave-water" width="76" height="34" rx="6"/>' +
+        '<rect class="mini-wave-water" x="1" y="1" width="74" height="66" rx="6"/>' +
         '<g class="mini-wave-track mini-wave-track-back"><path d="' + backWave + '"/>' +
         '<path transform="translate(76 0)" d="' + backWave + '"/></g>' +
         '<g class="mini-wave-track mini-wave-track-front"><path d="' + frontWave + '"/>' +
         '<path transform="translate(76 0)" d="' + frontWave + '"/></g></svg>';
     }
 
-    return '<svg class="mini-chart" viewBox="0 0 76 31" role="img" ' +
+    return '<svg class="mini-chart" viewBox="0 0 76 68" role="img" ' +
       'aria-label="Offline flowmeter; no current flow reading">' +
-      '<line class="offline-flow-line" x1="2" y1="15.5" x2="74" y2="15.5"/></svg>';
+      '<rect class="offline-chart-water" x="1" y="1" width="74" height="66" rx="6"/>' +
+      '<path class="offline-flow-fill" d="M1 51 H75 V67 H1 Z"/>' +
+      '<line class="offline-flow-line" x1="2" y1="51" x2="74" y2="51"/></svg>';
   }
 
   function reportedNetworkType(reading) {
@@ -536,7 +542,7 @@
     var online = readingIsFresh(reading);
     var status = online ? "Online" : "No recent data";
     var statusClass = online ? "online" : "offline";
-    var flow = reading ? formatNumber(displayFlowRate(reading), 2) : "—";
+    var flow = reading ? formatNumber(displayFlowRate(reading), 3, 3) : "—";
     var totalizer = reading ? formatNumber(reading.totalizer, 3) : "—";
 
     return [
