@@ -1161,9 +1161,7 @@
         : "*";
       var formId = "admin-user-form-" + index;
       var preferredUsername = user.preferredUsername || "";
-      return '<tr><td><strong>' + escapeHtml(user.displayName || user.email || user.userId) +
-        "</strong><br>" + escapeHtml(user.email || user.userId) +
-        '<div class="preferred-username-cell"><div class="preferred-username-display"><span>' +
+      return '<tr><td><div class="preferred-username-cell"><div class="preferred-username-display"><span>' +
         escapeHtml(preferredUsername || "Preferred username not set") +
         '</span><button class="preferred-username-pencil" type="button" data-edit-preferred-username ' +
         'aria-label="Edit preferred username" title="Edit preferred username">&#9998;</button></div>' +
@@ -1172,7 +1170,7 @@
         escapeHtml(preferredUsername) + '" placeholder="Preferred username" disabled>' +
         '<button class="preferred-username-cancel" type="button" data-cancel-preferred-username ' +
         'aria-label="Cancel preferred username edit">×</button></div></div></td><td>' +
-        escapeHtml(user.userId) + '</td><td><form id="' + formId +
+        escapeHtml(user.email || "—") + '</td><td><form id="' + formId +
         '" class="inline-user-form" data-user-form="' +
         escapeHtml(user.userId) + '"><input type="hidden" name="companyId" value="' +
         escapeHtml(companySelect.value) + '"><select name="role" aria-label="User role">' +
@@ -1205,7 +1203,7 @@
         ? companySelect.options[companySelect.selectedIndex].text : companySelect.value || "No organization") +
       '</div><span class="refresh-summary">' + (adminLoading ? "Loading…" : adminUsers.length + " users") +
       '</span></div><div class="table-wrap"><table class="data-table"><thead><tr>' +
-      "<th>User</th><th>Subject</th><th>Role, status and assignments</th></tr></thead><tbody>" +
+      "<th>User Name</th><th>Email Address</th><th>Role, status and assignments</th></tr></thead><tbody>" +
       (rows || '<tr><td colspan="3">No users are assigned to this organization.</td></tr>') +
       "</tbody></table></div></section>",
       '<p class="production-note">New Cognito users receive an invitation email. Deactivation disables sign-in without deleting the membership or history.</p>'

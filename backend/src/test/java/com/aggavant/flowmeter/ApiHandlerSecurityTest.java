@@ -496,6 +496,65 @@ class ApiHandlerSecurityTest {
     }
 
     @Test
+    void superAdminUserListUsesEmailAndPreferredUsernameFromCognito() {
+        Map<String, AttributeValue> membership = Map.of(
+                "userId", AttributeValue.builder().s("user-1").build(),
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "email", AttributeValue.builder().s("stale@example.com").build(),
+                "preferredUsername", AttributeValue.builder().s("stale-name").build(),
+                "role", AttributeValue.builder().s("EndUser").build(),
+                "state", AttributeValue.builder().s("active").build());
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of()).build();
+                    }
+                    if ("query".equals(method.getName())) {
+                        QueryRequest request = (QueryRequest) arguments[0];
+                        if ("devices".equals(request.tableName())) {
+                            return QueryResponse.builder().items(List.of(Map.of(
+                                    "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                    "companyId", AttributeValue.builder().s("company-1").build()))).build();
+                        }
+                        if ("memberships".equals(request.tableName())) {
+                            return QueryResponse.builder().items(List.of(membership)).build();
+                        }
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        CognitoIdentityProviderClient cognito = (CognitoIdentityProviderClient) Proxy.newProxyInstance(
+                CognitoIdentityProviderClient.class.getClassLoader(),
+                new Class<?>[] { CognitoIdentityProviderClient.class },
+                (proxy, method, arguments) -> {
+                    if ("listUsers".equals(method.getName())) {
+                        return ListUsersResponse.builder().users(UserType.builder()
+                                .username("cognito-user")
+                                .attributes(
+                                        AttributeType.builder().name("sub").value("user-1").build(),
+                                        AttributeType.builder().name("email").value("vipul@example.com").build(),
+                                        AttributeType.builder().name("preferred_username").value("Vipul R").build())
+                                .build()).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected Cognito operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, cognito, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/users", "GET",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"), null);
+        event.setQueryStringParameters(Map.of("companyId", "company-1"));
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(200, response.getStatusCode());
+        assertTrue(response.getBody().contains("\"email\":\"vipul@example.com\""));
+        assertTrue(response.getBody().contains("\"preferredUsername\":\"Vipul R\""));
+        assertFalse(response.getBody().contains("stale@example.com"));
+    }
+
+    @Test
     void invalidOrganizationTimezoneIsRejected() {
         AtomicBoolean preferenceWritten = new AtomicBoolean();
         DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(

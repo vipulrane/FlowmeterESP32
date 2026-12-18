@@ -422,7 +422,7 @@ button { cursor: pointer; }
 .inline-user-form { align-items: center; display: flex; flex-wrap: wrap; gap: 6px; min-width: 480px; }
 .inline-user-form select, .inline-user-form input { background: white; border: 1px solid #dfe7f2; border-radius: 6px; color: #263d66; font-size: 10px; height: 29px; padding: 0 7px; }
 .inline-user-form input { flex: 1 1 170px; }
-.preferred-username-cell { margin-top: 4px; }
+.preferred-username-cell { min-width: 180px; }
 .preferred-username-display, .preferred-username-editor { align-items: center; display: flex; gap: 5px; }
 .preferred-username-display[hidden], .preferred-username-editor[hidden] { display: none; }
 .preferred-username-display { color: #526785; font-size: 10px; }

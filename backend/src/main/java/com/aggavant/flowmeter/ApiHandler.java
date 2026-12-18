@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminUpdate
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AttributeType;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.DeliveryMediumType;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.ListUsersRequest;
+import software.amazon.awssdk.services.cognitoidentityprovider.model.UserType;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.UsernameExistsException;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -346,7 +347,26 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         requireCompany(companyId);
         List<Map<String, AttributeValue>> items =
                 queryCompanyItems(membershipsTable, "CompanyMembersIndex", companyId);
-        List<Map<String, Object>> users = items.stream().map(ApiHandler::toPublicMembershipMap).toList();
+        List<Map<String, Object>> users = new ArrayList<>();
+        for (Map<String, AttributeValue> item : items) {
+            Map<String, Object> user = toPublicMembershipMap(item);
+            String userId = stringValue(item.get("userId"));
+            if (cognito != null && userId != null) {
+                UserType cognitoUser = findCognitoUserBySub(userId);
+                if (cognitoUser != null && cognitoUser.attributes() != null) {
+                    for (AttributeType attribute : cognitoUser.attributes()) {
+                        if ("email".equals(attribute.name()) && attribute.value() != null
+                                && !attribute.value().isBlank()) {
+                            user.put("email", attribute.value());
+                        } else if ("preferred_username".equals(attribute.name())
+                                && attribute.value() != null && !attribute.value().isBlank()) {
+                            user.put("preferredUsername", attribute.value());
+                        }
+                    }
+                }
+            }
+            users.add(user);
+        }
         return json(200, Map.of("users", users));
     }
 
@@ -535,6 +555,15 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     }
 
     private String findCognitoUsernameBySub(String userId) {
+        UserType user = findCognitoUserBySub(userId);
+        if (user == null || user.username() == null || user.username().isBlank()) {
+            throw new BadRequestException(
+                    "Cannot update preferred username because no matching Cognito user was found");
+        }
+        return user.username();
+    }
+
+    private UserType findCognitoUserBySub(String userId) {
         return cognito.listUsers(ListUsersRequest.builder()
                         .userPoolId(userPoolId)
                         .filter("sub = \"" + userId + "\"")
@@ -545,11 +574,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 .filter(user -> user.attributes() != null && user.attributes().stream()
                         .anyMatch(attribute -> "sub".equals(attribute.name())
                                 && userId.equals(attribute.value())))
-                .map(user -> user.username())
-                .filter(username -> username != null && !username.isBlank())
                 .findFirst()
-                .orElseThrow(() -> new BadRequestException(
-                        "Cannot update preferred username because no matching Cognito user was found"));
+                .orElse(null);
     }
 
     private APIGatewayV2HTTPResponse getPreferences(String companyId) {
