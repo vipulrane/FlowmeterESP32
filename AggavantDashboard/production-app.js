@@ -1341,6 +1341,7 @@
     }).join("");
     var rows = adminUsers.map(function (user, index) {
       var isDealerMembership = user.role === "Dealer";
+      var isCognitoSuperAdmin = user.cognitoRole === "SuperAdmin";
       var assigned = !isDealerMembership && Array.isArray(user.assignedDeviceIds)
         ? user.assignedDeviceIds.join(", ")
         : "*";
@@ -1358,9 +1359,15 @@
           'aria-label="Cancel preferred username edit">×</button></div></div>'
         : '<span>' + escapeHtml(preferredUsername || "Preferred username not set") + "</span>";
       var roleControl = isSuperAdmin
-        ? '<select name="role" aria-label="User role">' +
-          '<option value="Dealer"' + (user.role === "Dealer" ? " selected" : "") + '>Dealer</option>' +
-          '<option value="EndUser"' + (user.role !== "Dealer" ? " selected" : "") + '>End user</option></select>'
+        ? '<select name="role" aria-label="User role"' +
+          (isCognitoSuperAdmin
+            ? ' disabled aria-disabled="true" title="Cognito SuperAdmin role cannot be changed"'
+            : "") + ">" +
+          (isCognitoSuperAdmin
+            ? '<option value="SuperAdmin" selected>Super admin</option>'
+            : '<option value="Dealer"' + (user.role === "Dealer" ? " selected" : "") + '>Dealer</option>' +
+              '<option value="EndUser"' + (user.role !== "Dealer" ? " selected" : "") + '>End user</option>') +
+          "</select>"
         : '<span class="user-role-label">End user</span>';
       return '<tr><td>' + preferredUsernameMarkup + '</td><td>' +
         escapeHtml(user.email || "—") + '</td><td><form id="' + formId +

@@ -337,6 +337,55 @@ class ApiHandlerSecurityTest {
     }
 
     @Test
+    void superAdminCannotChangeTheRoleOfACognitoSuperAdmin() {
+        Map<String, AttributeValue> company = Map.of(
+                "companyId", AttributeValue.builder().s("company-1").build());
+        Map<String, AttributeValue> membership = Map.of(
+                "userId", AttributeValue.builder().s("user-1").build(),
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "username", AttributeValue.builder().s("admin@example.com").build(),
+                "role", AttributeValue.builder().s("EndUser").build(),
+                "state", AttributeValue.builder().s("active").build());
+        AtomicBoolean membershipWritten = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        GetItemRequest request = (GetItemRequest) arguments[0];
+                        return GetItemResponse.builder().item(
+                                "companies".equals(request.tableName()) ? company : membership).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        membershipWritten.set(true);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        CognitoIdentityProviderClient cognito = (CognitoIdentityProviderClient) Proxy.newProxyInstance(
+                CognitoIdentityProviderClient.class.getClassLoader(),
+                new Class<?>[] { CognitoIdentityProviderClient.class },
+                (proxy, method, arguments) -> {
+                    if ("adminListGroupsForUser".equals(method.getName())) {
+                        return AdminListGroupsForUserResponse.builder().groups(
+                                GroupType.builder().groupName("SuperAdmin").build()).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected Cognito operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, cognito, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/users/user-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"companyId\":\"company-1\",\"role\":\"Dealer\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(membershipWritten.get());
+    }
+
+    @Test
     void superAdminCanReactivateMembershipWithoutCognitoUsername() {
         Map<String, AttributeValue> membership = Map.of(
                 "userId", AttributeValue.builder().s("user-1").build(),
@@ -552,6 +601,10 @@ class ApiHandlerSecurityTest {
                                             AttributeType.builder().name("preferred_username").value("Vipul R").build())
                                     .build()).build();
                     }
+                    if ("adminListGroupsForUser".equals(method.getName())) {
+                        return AdminListGroupsForUserResponse.builder().groups(
+                                GroupType.builder().groupName("SuperAdmin").build()).build();
+                    }
                     throw new UnsupportedOperationException("Unexpected Cognito operation: " + method.getName());
                 });
         ApiHandler handler = new ApiHandler(dynamo, cognito, "devices", "memberships",
@@ -566,6 +619,7 @@ class ApiHandlerSecurityTest {
         assertEquals(200, response.getStatusCode());
         assertTrue(response.getBody().contains("\"email\":\"vipul@example.com\""));
         assertTrue(response.getBody().contains("\"preferredUsername\":\"Vipul R\""));
+        assertTrue(response.getBody().contains("\"cognitoRole\":\"SuperAdmin\""));
         assertFalse(response.getBody().contains("stale@example.com"));
         assertFalse(response.getBody().contains("user-2"));
         assertFalse(response.getBody().contains("deleted@example.com"));
