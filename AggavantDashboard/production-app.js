@@ -242,9 +242,25 @@
     }
   }
 
-  function tokenIsSuperAdmin(token) {
+  function tokenGroups(token) {
     var groups = tokenClaims(token)["cognito:groups"];
-    return Array.isArray(groups) ? groups.indexOf("SuperAdmin") !== -1 : groups === "SuperAdmin";
+    if (Array.isArray(groups)) return groups;
+    if (typeof groups === "string") {
+      return groups.replace(/[\[\]"]/g, "").split(/[,\s]+/).filter(Boolean);
+    }
+    return [];
+  }
+
+  function tokenIsSuperAdmin(token) {
+    return tokenGroups(token).indexOf("SuperAdmin") !== -1;
+  }
+
+  function tokenRoleLabel(token) {
+    var groups = tokenGroups(token);
+    if (groups.indexOf("SuperAdmin") !== -1) return "SuperAdmin";
+    if (groups.indexOf("Dealer") !== -1) return "Dealer";
+    if (groups.indexOf("EndUser") !== -1) return "End user";
+    return "User";
   }
 
   function userProfile(token) {
@@ -1740,7 +1756,7 @@
     var profile = userProfile(idToken || accessToken);
     document.getElementById("profile-avatar").textContent = profile.initials;
     document.getElementById("profile-name").textContent = profile.displayName;
-    document.getElementById("profile-role").textContent = isSuperAdmin ? "SuperAdmin · Sign out" : "User · Sign out";
+    document.getElementById("profile-role").textContent = tokenRoleLabel(accessToken) + " · Sign out";
     document.getElementById("profile-role").hidden = false;
     document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
       var isAdminPage = ["devices", "users", "settings"].indexOf(item.dataset.page) !== -1;
