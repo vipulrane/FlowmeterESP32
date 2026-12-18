@@ -339,14 +339,6 @@
     return String(value);
   }
 
-  function hasActiveAlarm(reading) {
-    return ["epdAlarm", "excitationAlarm"].some(function (key) {
-      var value = reading && reading[key];
-      return value === true || Number(value) > 0 ||
-        (typeof value === "string" && value.toLowerCase() === "true");
-    });
-  }
-
   function timezoneParts(epochMillis) {
     var parts = new Intl.DateTimeFormat("en-US", {
       timeZone: timezone,
@@ -513,16 +505,10 @@
   }
 
   function buildStats(list) {
-    var fresh = list.filter(function (device) {
+    var reporting = list.filter(function (device) {
       return readingIsFresh(latestByDevice.get(String(device.deviceId || "")));
     });
-    var warning = fresh.filter(function (device) {
-      return hasActiveAlarm(latestByDevice.get(String(device.deviceId || "")));
-    });
-    var reporting = fresh.filter(function (device) {
-      return !hasActiveAlarm(latestByDevice.get(String(device.deviceId || "")));
-    });
-    var offlineCount = list.length - fresh.length;
+    var offlineCount = list.length - reporting.length;
     var range = currentDayRange();
     var hasTodayFlow = todayFlowState.companyId === companySelect.value &&
       todayFlowState.dateKey === timezone + "|" + range.key &&
@@ -542,32 +528,26 @@
     return [
       dashboardMetricCard("▣", "Total Flowmeters", String(list.length), "", "Assigned flowmeters", "blue"),
       dashboardMetricCard("✓", "Active Flowmeters", String(reporting.length), "",
-        "Online without active alarms", "green"),
+        "Reading received within the last 2 minutes", "green"),
       dashboardMetricCard("!", "Offline Flowmeters", String(offlineCount), "",
         "No reading in the last 2 minutes", "red"),
       dashboardMetricCard("◉", "Total Flow Today",
         hasTodayFlow ? formatNumber(todayFlowState.total, 3) : "—",
         hasTodayFlow ? todayFlowState.unit : "",
-        todayDetail + (warning.length ? " · " + warning.length + " warning" +
-          (warning.length === 1 ? "" : "s") : ""), "cyan")
+        todayDetail, "cyan")
     ].join("");
   }
 
-  function statusDonutMarkup(onlineCount, warningCount, total) {
+  function statusDonutMarkup(onlineCount, total) {
     var radius = 52;
     var circumference = 2 * Math.PI * radius;
     var onlineArc = total > 0 ? circumference * onlineCount / total : 0;
-    var warningArc = total > 0 ? circumference * warningCount / total : 0;
-    var offlineCount = total - onlineCount - warningCount;
+    var offlineCount = total - onlineCount;
     return '<svg class="donut-chart" viewBox="0 0 126 126" role="img" aria-label="' +
-      escapeHtml(onlineCount + " online, " + offlineCount + " offline, " + warningCount + " warning") + '">' +
+      escapeHtml(onlineCount + " online, " + offlineCount + " offline") + '">' +
       '<circle class="donut-track" cx="63" cy="63" r="' + radius + '"/>' +
       '<circle class="donut-online" cx="63" cy="63" r="' + radius +
       '" stroke-dasharray="' + onlineArc.toFixed(2) + " " + circumference.toFixed(2) +
-      '" transform="rotate(-90 63 63)"/>' +
-      '<circle class="donut-warning" cx="63" cy="63" r="' + radius +
-      '" stroke-dasharray="' + warningArc.toFixed(2) + " " + circumference.toFixed(2) +
-      '" stroke-dashoffset="' + (-onlineArc).toFixed(2) +
       '" transform="rotate(-90 63 63)"/></svg>';
   }
 
@@ -730,9 +710,8 @@
     var reading = latestByDevice.get(id);
     var timestamp = reading ? Number(reading.timestamp) : 0;
     var online = readingIsFresh(reading);
-    var warning = online && hasActiveAlarm(reading);
-    var status = !online ? "Offline" : warning ? "Warning" : "Online";
-    var statusClass = !online ? "offline" : warning ? "warning" : "online";
+    var status = online ? "Online" : "Offline";
+    var statusClass = online ? "online" : "offline";
     var flow = reading ? formatNumber(displayFlowRate(reading), 2) : "—";
     var totalizer = reading ? formatNumber(reading.totalizer, 3) : "—";
 
@@ -757,7 +736,6 @@
     var id = String(device.deviceId || "");
     var reading = latestByDevice.get(id);
     var online = readingIsFresh(reading);
-    var warning = online && hasActiveAlarm(reading);
     return [
       "<tr><td><strong>", escapeHtml(id), "</strong></td>",
       "<td>", escapeHtml(device.name || id), "</td>",
@@ -767,8 +745,8 @@
         escapeHtml(flowUnit(device, reading)) : "—", "</td>",
       "<td>", reading ? formatNumber(reading.totalizer, 3) + " " +
         escapeHtml(volumeUnit(reading.volumeUnit)) : "—", "</td>",
-      '<td><span class="table-status ', !online ? "offline" : warning ? "warning" : "", '">',
-      !online ? "Offline" : warning ? "Warning" : "Online", "</span></td>",
+      '<td><span class="table-status ', online ? "" : "offline", '">',
+      online ? "Online" : "Offline", "</span></td>",
       "<td>", escapeHtml(reading ? formatTime(reading.timestamp) : "—"), "</td></tr>"
     ].join("");
   }
@@ -1039,8 +1017,7 @@
         return String(value || "").toLowerCase().indexOf(search) !== -1;
       });
       var matchesStatus = deviceStatusFilter === "all" ||
-        (deviceStatusFilter === "online" && readingIsFresh(reading) && !hasActiveAlarm(reading)) ||
-        (deviceStatusFilter === "warning" && readingIsFresh(reading) && hasActiveAlarm(reading)) ||
+        (deviceStatusFilter === "online" && readingIsFresh(reading)) ||
         (deviceStatusFilter === "offline" && !readingIsFresh(reading));
       return matchesSearch && matchesStatus;
     });
@@ -1069,14 +1046,8 @@
     var searchPosition = focusedSearch ? document.activeElement.selectionStart : null;
     var list = companyDevices();
     refreshTodayFlow(list);
-    var fresh = list.filter(function (device) {
+    var reporting = list.filter(function (device) {
       return readingIsFresh(latestByDevice.get(String(device.deviceId || "")));
-    });
-    var warning = fresh.filter(function (device) {
-      return hasActiveAlarm(latestByDevice.get(String(device.deviceId || "")));
-    });
-    var reporting = fresh.filter(function (device) {
-      return !hasActiveAlarm(latestByDevice.get(String(device.deviceId || "")));
     });
     var total = list.length;
     var trendDevice = list.find(function (device) {
@@ -1126,13 +1097,11 @@
       '<article class="panel status-panel"><div class="panel-heading"><div class="panel-title">',
       '<span class="heading-icon"><svg viewBox="0 0 24 24" aria-hidden="true">' +
       '<path d="M4 20V4m0 16h16M7 15l4-4 3 2 5-7"/></svg></span>Flowmeter Status</div></div>',
-      '<div class="status-content"><div class="donut">', statusDonutMarkup(reporting.length, warning.length, total),
+      '<div class="status-content"><div class="donut">', statusDonutMarkup(reporting.length, total),
       '<span class="donut-label">', String(total), "<small>Total</small></span></div>",
       '<div class="status-legend"><div class="status-row"><i class="status-dot online"></i>Online <b>',
       String(reporting.length), "</b></div><div class=\"status-row\"><i class=\"status-dot offline\"></i>",
-      "Offline <b>", String(total - reporting.length - warning.length),
-      "</b></div><div class=\"status-row\"><i class=\"status-dot warning\"></i>Warning <b>",
-      String(warning.length), "</b></div></div></div></article>",
+      "Offline <b>", String(total - reporting.length), "</b></div></div></div></article>",
       '<article class="panel activity-panel"><div class="panel-heading"><div class="panel-title">',
       '<span class="heading-icon">◷</span>Recent Readings</div></div>',
       '<div class="activity-list">',
@@ -1140,11 +1109,10 @@
         var reading = entry.reading;
         var timestamp = Number(reading.timestamp);
         var online = readingIsFresh(reading);
-        var isWarning = online && hasActiveAlarm(reading);
         return '<div class="activity-item"><span class="activity-dot ' +
-          (online && !isWarning ? "" : "orange") + '"></span><div class="activity-copy"><strong>' +
+          (online ? "" : "offline") + '"></span><div class="activity-copy"><strong>' +
           escapeHtml(entry.device.name || entry.device.deviceId) +
-          (isWarning ? " · Warning" : online ? " · Flow updated" : " · Offline") + "</strong><small>" +
+          (online ? " · Flow updated" : " · Offline") + "</strong><small>" +
           escapeHtml(formatTime(timestamp)) + " · " + escapeHtml(relativeTime(timestamp)) +
           "</small></div></div>";
       }).join("") : '<div class="empty-state">No readings received yet.</div>',
@@ -1156,7 +1124,7 @@
       escapeHtml(deviceSearch), '"></label>',
       '<select class="filter-select" id="device-status-filter" aria-label="Filter by device status">',
       '<option value="all">All devices</option><option value="online">Online</option>',
-      '<option value="warning">Warning</option><option value="offline">Offline</option></select>',
+      '<option value="offline">Offline</option></select>',
       '<div class="view-toggle"><button class="button small ',
       (deviceView === "cards" ? "primary" : ""), '" data-device-view="cards" type="button">▦ Cards</button>',
       '<button class="button small ', (deviceView === "table" ? "primary" : ""),
@@ -1273,7 +1241,7 @@
         'placeholder="Search flowmeters..." value="' + escapeHtml(deviceSearch) + '"></label>',
       '<select class="filter-select" id="device-status-filter" aria-label="Filter by device status">',
       '<option value="all">All devices</option><option value="online">Online</option>',
-      '<option value="warning">Warning</option><option value="offline">Offline</option></select>',
+      '<option value="offline">Offline</option></select>',
       '<div class="view-toggle"><button class="button small ' +
         (deviceView === "cards" ? "primary" : "") +
         '" data-device-view="cards" type="button">▦ Cards</button>' +

@@ -267,7 +267,6 @@ button { cursor: pointer; }
 .donut-chart { height: 100%; left: 0; overflow: visible; position: absolute; top: 0; width: 100%; }
 .donut-track { fill: none; stroke: #fa454f; stroke-width: 22; }
 .donut-online { fill: none; stroke: #20bf67; stroke-width: 22; }
-.donut-warning { fill: none; stroke: #ffa000; stroke-width: 22; }
 .donut::after { background: white; border-radius: 50%; content: ""; height: 83px; position: absolute; width: 83px; }
 .donut-label { color: #18336f; font-size: 21px; font-weight: 700; line-height: 1.05; position: relative; text-align: center; z-index: 1; }
 .donut-label small { display: block; font-size: 10px; font-weight: 500; margin-top: 4px; }
@@ -282,6 +281,7 @@ button { cursor: pointer; }
 .activity-item { display: grid; grid-template-columns: 19px 1fr; min-height: 38px; position: relative; }
 .activity-item:not(:last-child)::before { background: #dce5f2; content: ""; left: 5px; position: absolute; top: 12px; bottom: -1px; width: 2px; }
 .activity-dot { background: #20bf67; border: 2px solid white; border-radius: 50%; box-shadow: 0 0 0 1px #c9efda; height: 12px; margin-top: 3px; position: relative; width: 12px; z-index: 1; }
+.activity-dot.offline { background: #f04452; box-shadow: 0 0 0 1px #f7cfd2; }
 .activity-dot.orange { background: #f39817; box-shadow: 0 0 0 1px #f8e2c0; }
 .activity-dot.blue { background: #0876ee; box-shadow: 0 0 0 1px #cde2ff; }
 .activity-copy strong { color: #1c3c78; display: block; font-size: 11px; font-weight: 600; }
