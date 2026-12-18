@@ -1160,11 +1160,18 @@
         ? user.assignedDeviceIds.join(", ")
         : "*";
       var formId = "admin-user-form-" + index;
+      var preferredUsername = user.preferredUsername || "";
       return '<tr><td><strong>' + escapeHtml(user.displayName || user.email || user.userId) +
         "</strong><br>" + escapeHtml(user.email || user.userId) +
-        '<br><input class="preferred-username-input" form="' + formId +
-        '" name="preferredUsername" aria-label="Preferred username" maxlength="128" value="' +
-        escapeHtml(user.preferredUsername || "") + '" placeholder="Preferred username"></td><td>' +
+        '<div class="preferred-username-cell"><div class="preferred-username-display"><span>' +
+        escapeHtml(preferredUsername || "Preferred username not set") +
+        '</span><button class="preferred-username-pencil" type="button" data-edit-preferred-username ' +
+        'aria-label="Edit preferred username" title="Edit preferred username">&#9998;</button></div>' +
+        '<div class="preferred-username-editor" hidden><input class="preferred-username-input" form="' +
+        formId + '" name="preferredUsername" aria-label="Preferred username" maxlength="128" value="' +
+        escapeHtml(preferredUsername) + '" placeholder="Preferred username" disabled>' +
+        '<button class="preferred-username-cancel" type="button" data-cancel-preferred-username ' +
+        'aria-label="Cancel preferred username edit">×</button></div></div></td><td>' +
         escapeHtml(user.userId) + '</td><td><form id="' + formId +
         '" class="inline-user-form" data-user-form="' +
         escapeHtml(user.userId) + '"><input type="hidden" name="companyId" value="' +
@@ -1610,7 +1617,8 @@
     app.addEventListener("click", function (event) {
       var target = event.target.closest(
         "#refresh-button, [data-device-view], #load-history-button, #export-history-button, #print-report-button, " +
-        "[data-edit-device], [data-device-state], [data-cancel-device]");
+        "[data-edit-device], [data-device-state], [data-cancel-device], " +
+        "[data-edit-preferred-username], [data-cancel-preferred-username]");
       if (!target) return;
       if (target.id === "refresh-button") {
         loadReadings();
@@ -1628,6 +1636,23 @@
       } else if (target.hasAttribute("data-cancel-device")) {
         editingDeviceId = "";
         renderAdminDevicesPage();
+      } else if (target.hasAttribute("data-edit-preferred-username")) {
+        var cell = target.closest(".preferred-username-cell");
+        var display = cell.querySelector(".preferred-username-display");
+        var editor = cell.querySelector(".preferred-username-editor");
+        var input = editor.querySelector("input");
+        input.disabled = false;
+        display.hidden = true;
+        editor.hidden = false;
+        input.focus();
+      } else if (target.hasAttribute("data-cancel-preferred-username")) {
+        var cell = target.closest(".preferred-username-cell");
+        var display = cell.querySelector(".preferred-username-display");
+        var editor = cell.querySelector(".preferred-username-editor");
+        var input = editor.querySelector("input");
+        input.disabled = true;
+        display.hidden = false;
+        editor.hidden = true;
       } else {
         deviceView = target.getAttribute("data-device-view");
         render();
