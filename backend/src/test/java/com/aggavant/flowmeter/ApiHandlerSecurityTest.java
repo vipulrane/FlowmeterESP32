@@ -507,6 +507,12 @@ class ApiHandlerSecurityTest {
                 "preferredUsername", AttributeValue.builder().s("stale-name").build(),
                 "role", AttributeValue.builder().s("EndUser").build(),
                 "state", AttributeValue.builder().s("active").build());
+        Map<String, AttributeValue> deletedMembership = Map.of(
+                "userId", AttributeValue.builder().s("user-2").build(),
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "email", AttributeValue.builder().s("deleted@example.com").build(),
+                "role", AttributeValue.builder().s("Dealer").build(),
+                "state", AttributeValue.builder().s("active").build());
         DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
                 DynamoDbClient.class.getClassLoader(),
                 new Class<?>[] { DynamoDbClient.class },
@@ -522,7 +528,7 @@ class ApiHandlerSecurityTest {
                                     "companyId", AttributeValue.builder().s("company-1").build()))).build();
                         }
                         if ("memberships".equals(request.tableName())) {
-                            return QueryResponse.builder().items(List.of(membership)).build();
+                            return QueryResponse.builder().items(List.of(membership, deletedMembership)).build();
                         }
                     }
                     throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
@@ -532,13 +538,17 @@ class ApiHandlerSecurityTest {
                 new Class<?>[] { CognitoIdentityProviderClient.class },
                 (proxy, method, arguments) -> {
                     if ("listUsers".equals(method.getName())) {
+                        ListUsersRequest request = (ListUsersRequest) arguments[0];
+                        if (request.filter().contains("user-2")) {
+                            return ListUsersResponse.builder().build();
+                        }
                         return ListUsersResponse.builder().users(UserType.builder()
-                                .username("cognito-user")
-                                .attributes(
-                                        AttributeType.builder().name("sub").value("user-1").build(),
-                                        AttributeType.builder().name("email").value("vipul@example.com").build(),
-                                        AttributeType.builder().name("preferred_username").value("Vipul R").build())
-                                .build()).build();
+                                    .username("cognito-user")
+                                    .attributes(
+                                            AttributeType.builder().name("sub").value("user-1").build(),
+                                            AttributeType.builder().name("email").value("vipul@example.com").build(),
+                                            AttributeType.builder().name("preferred_username").value("Vipul R").build())
+                                    .build()).build();
                     }
                     throw new UnsupportedOperationException("Unexpected Cognito operation: " + method.getName());
                 });
@@ -555,6 +565,8 @@ class ApiHandlerSecurityTest {
         assertTrue(response.getBody().contains("\"email\":\"vipul@example.com\""));
         assertTrue(response.getBody().contains("\"preferredUsername\":\"Vipul R\""));
         assertFalse(response.getBody().contains("stale@example.com"));
+        assertFalse(response.getBody().contains("user-2"));
+        assertFalse(response.getBody().contains("deleted@example.com"));
     }
 
     @Test

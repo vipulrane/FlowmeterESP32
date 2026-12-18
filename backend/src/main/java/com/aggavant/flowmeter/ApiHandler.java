@@ -353,7 +353,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             String userId = stringValue(item.get("userId"));
             if (cognito != null && userId != null) {
                 UserType cognitoUser = findCognitoUserBySub(userId);
-                if (cognitoUser != null && cognitoUser.attributes() != null) {
+                if (cognitoUser == null) {
+                    continue;
+                }
+                if (cognitoUser.attributes() != null) {
                     for (AttributeType attribute : cognitoUser.attributes()) {
                         if ("email".equals(attribute.name()) && attribute.value() != null
                                 && !attribute.value().isBlank()) {

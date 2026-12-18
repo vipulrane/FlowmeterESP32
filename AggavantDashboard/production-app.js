@@ -1201,8 +1201,11 @@
       '<section class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Users · ' +
       escapeHtml(companySelect.options[companySelect.selectedIndex]
         ? companySelect.options[companySelect.selectedIndex].text : companySelect.value || "No organization") +
-      '</div><span class="refresh-summary">' + (adminLoading ? "Loading…" : adminUsers.length + " users") +
-      '</span></div><div class="table-wrap"><table class="data-table"><thead><tr>' +
+      '</div><div class="user-list-actions"><span class="refresh-summary">' +
+      (adminLoading ? "Loading…" : adminUsers.length + " users") +
+      '</span><button class="button small" type="button" data-refresh-admin-users' +
+      (adminLoading ? " disabled" : "") + '>↻ Refresh</button></div></div>' +
+      '<div class="table-wrap"><table class="data-table"><thead><tr>' +
       "<th>User Name</th><th>Email Address</th><th>Role, status and assignments</th></tr></thead><tbody>" +
       (rows || '<tr><td colspan="3">No users are assigned to this organization.</td></tr>') +
       "</tbody></table></div></section>",
@@ -1616,7 +1619,7 @@
       var target = event.target.closest(
         "#refresh-button, [data-device-view], #load-history-button, #export-history-button, #print-report-button, " +
         "[data-edit-device], [data-device-state], [data-cancel-device], " +
-        "[data-edit-preferred-username], [data-cancel-preferred-username]");
+        "[data-edit-preferred-username], [data-cancel-preferred-username], [data-refresh-admin-users]");
       if (!target) return;
       if (target.id === "refresh-button") {
         loadReadings();
@@ -1651,6 +1654,8 @@
         input.disabled = true;
         display.hidden = false;
         editor.hidden = true;
+      } else if (target.hasAttribute("data-refresh-admin-users")) {
+        if (!adminLoading) loadAdminUsers();
       } else {
         deviceView = target.getAttribute("data-device-view");
         render();
