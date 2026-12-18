@@ -367,7 +367,7 @@
   }
 
   function statusDonutMarkup(onlineCount, total) {
-    var radius = 54;
+    var radius = 52;
     var circumference = 2 * Math.PI * radius;
     var onlineArc = total > 0 ? circumference * onlineCount / total : 0;
     var offlineCount = total - onlineCount;
