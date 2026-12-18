@@ -816,6 +816,7 @@
   }
 
   async function loadHistory() {
+    if (historyLoading) return;
     var device = selectedHistoryDevice();
     if (!device) {
       historyError = "Select a flowmeter assigned to this company.";
@@ -1172,14 +1173,20 @@
       '<option value="24"' + (historyRangeHours === 24 ? " selected" : "") + '>Last 24 hours</option>' +
       '<option value="168"' + (historyRangeHours === 168 ? " selected" : "") + '>Last 7 days</option>' +
       "</select></label>" +
-      '<button class="button primary small" id="load-history-button" type="button">' +
-      "Load report</button>" +
+      '<button class="button primary small" id="load-history-button" type="button"' +
+      (historyLoading ? ' disabled aria-busy="true"' : "") + ">" +
+      (historyLoading
+        ? '<span class="loading-spinner button-spinner" aria-hidden="true"></span>Loading…'
+        : "Load report") + "</button>" +
       "</div>";
   }
 
   function historyResultMarkup() {
     if (historyLoading) {
-      return '<div class="empty-state" role="status">Loading authorized history… This may take a little while for a full 7-day range.</div>';
+      return '<div class="empty-state loading-state" role="status" aria-live="polite">' +
+        '<span class="loading-spinner" aria-hidden="true"></span>' +
+        "<span>Loading authorized history…</span>" +
+        "<small>This may take a little while for a full 7-day range.</small></div>";
     }
     if (historyError) {
       return '<div class="empty-state error-state" role="alert">' + escapeHtml(historyError) + "</div>";

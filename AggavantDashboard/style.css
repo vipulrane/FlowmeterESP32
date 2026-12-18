@@ -340,6 +340,21 @@ button { cursor: pointer; }
 .toast { background: #17386e; border-radius: 8px; bottom: 20px; box-shadow: 0 8px 25px rgba(14, 39, 78, .2); color: white; font-size: 12px; opacity: 0; padding: 11px 15px; pointer-events: none; position: fixed; right: 22px; transform: translateY(8px); transition: .2s ease; z-index: 40; }
 .toast.visible { opacity: 1; transform: translateY(0); }
 .empty-state { color: #7a89a1; font-size: 12px; padding: 24px; text-align: center; }
+.loading-state { align-items: center; display: flex; flex-direction: column; gap: 9px; }
+.loading-state small { font-size: 11px; }
+.loading-spinner {
+  animation: history-spinner-spin .8s linear infinite;
+  border: 2px solid #dce8f7;
+  border-radius: 50%;
+  border-top-color: #0872eb;
+  display: inline-block;
+  flex: 0 0 auto;
+  height: 22px;
+  width: 22px;
+}
+.button-spinner { border-color: rgba(255, 255, 255, .4); border-top-color: #fff; height: 12px; width: 12px; }
+#load-history-button:disabled { cursor: wait; opacity: .8; }
+@keyframes history-spinner-spin { to { transform: rotate(360deg); } }
 
 @media (min-width: 1500px) {
   .main-content { padding-left: 18px; padding-right: 18px; }
@@ -427,6 +442,7 @@ button { cursor: pointer; }
 .device-overview .toolbar { flex-wrap: wrap; justify-content: flex-end; }
 @media (prefers-reduced-motion: reduce) {
   .mini-wave-track { animation: none; }
+  .loading-spinner { animation: none; }
 }
 .notification-button[hidden] { display: none; }
 .history-panel { margin-top: 11px; }
