@@ -425,16 +425,17 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         rejectUnknownFields(body, Set.of(
                 "companyId", "displayName", "role", "state", "assignedDeviceIds"));
         String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
-        Map<String, AttributeValue> membership = dynamo.getItem(GetItemRequest.builder()
+        Map<String, AttributeValue> existingMembership = dynamo.getItem(GetItemRequest.builder()
                 .tableName(membershipsTable)
                 .key(Map.of(
                         "userId", stringAttribute(userId),
                         "companyId", stringAttribute(companyId)))
                 .consistentRead(true)
                 .build()).item();
-        if (membership == null || membership.isEmpty()) {
+        if (existingMembership == null || existingMembership.isEmpty()) {
             throw new NotFoundException("User membership was not found");
         }
+        Map<String, AttributeValue> membership = new HashMap<>(existingMembership);
         if (body.size() == 1) {
             throw new BadRequestException("At least one user field must be provided");
         }
@@ -442,13 +443,11 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         if (username == null) {
             username = stringValue(membership.get("email"));
         }
-        if (username == null) {
-            throw new BadRequestException("This membership cannot be changed until it has a Cognito username");
-        }
         String oldRole = stringValue(membership.get("role"));
         if (oldRole != null && !Set.of("Dealer", "EndUser").contains(oldRole)) {
             throw new BadRequestException("This membership role cannot be changed from the dashboard");
         }
+        String currentRole = oldRole == null ? "EndUser" : oldRole;
         String newRole = body.containsKey("role")
                 ? validUserRole(requiredString(body, "role", 32))
                 : (oldRole == null ? "EndUser" : oldRole);
@@ -465,7 +464,11 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 ? assignedIdsFromBody(body, companyId)
                 : assignedDeviceIds(membership.get("assignedDeviceIds"));
 
-        if (body.containsKey("role") && !newRole.equals(oldRole)) {
+        if (body.containsKey("role") && !newRole.equals(currentRole)) {
+            if (username == null) {
+                throw new BadRequestException(
+                        "This membership's role cannot be changed until it has a Cognito username");
+            }
             cognito.adminAddUserToGroup(AdminAddUserToGroupRequest.builder()
                     .userPoolId(userPoolId).username(username).groupName(newRole).build());
             if (oldRole != null) {
@@ -478,11 +481,15 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 boolean anotherActiveMembership = queryAllUserMemberships(userId).stream()
                         .anyMatch(item -> !companyId.equals(stringValue(item.get("companyId")))
                                 && !"inactive".equals(stringValue(item.get("state"))));
-                if (!anotherActiveMembership) {
+                if (!anotherActiveMembership && username != null) {
                     cognito.adminDisableUser(AdminDisableUserRequest.builder()
                             .userPoolId(userPoolId).username(username).build());
                 }
             } else {
+                if (username == null) {
+                    throw new BadRequestException(
+                            "This membership cannot be reactivated until it has a Cognito username");
+                }
                 cognito.adminEnableUser(AdminEnableUserRequest.builder()
                         .userPoolId(userPoolId).username(username).build());
             }
