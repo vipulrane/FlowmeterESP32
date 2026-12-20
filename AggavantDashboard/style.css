@@ -375,7 +375,7 @@ button { cursor: pointer; }
   .lower-grid { grid-template-columns: 1.2fr 1fr; }
   .activity-panel { grid-column: 1 / -1; }
 }
-@media (max-width: 780px) {
+@media (max-width: 900px) {
   .sidebar { box-shadow: 8px 0 22px rgba(12, 31, 59, .18); transform: translateX(-105%); transition: transform .2s ease; width: 205px; }
   .sidebar.open { transform: translateX(0); }
   .workspace { margin-left: 0; }
@@ -488,7 +488,7 @@ button { cursor: pointer; }
 .form-field small { color: #7182a2; font-size: 9px; }
 .settings-notice { background: #e8f9ef; border-radius: 7px; color: #12824a; font-size: 11px; padding: 10px 12px; }
 
-@media (max-width: 780px) {
+@media (max-width: 900px) {
   .history-panel > .panel-heading { align-items: stretch; }
   .history-controls { width: 100%; }
   .history-controls label { flex: 1 1 130px; }
