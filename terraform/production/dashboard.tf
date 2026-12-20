@@ -115,6 +115,7 @@ resource "aws_s3_object" "dashboard" {
     ".html" = "text/html"
     ".jpeg" = "image/jpeg"
     ".js"   = "application/javascript"
+    ".png"  = "image/png"
   }, lower(regex("\\.[^.]+$", each.value)), "application/octet-stream")
 }
 

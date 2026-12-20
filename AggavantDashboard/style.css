@@ -259,7 +259,7 @@ button { cursor: pointer; }
 .chart-area { fill: url(#chartFill); opacity: .16; }
 .chart-area.secondary { fill: url(#chartFillCyan); }
 .chart-dot { fill: #1473ef; stroke: white; stroke-width: 2; }
-.chart-hit-target { cursor: help; fill: transparent; pointer-events: all; }
+.chart-hit-target { cursor: default; fill: transparent; pointer-events: all; }
 .status-content { align-items: center; display: flex; gap: 20px; justify-content: center; min-height: 165px; padding: 12px; }
 .donut { align-items: center; background: none; border-radius: 50%; display: flex; height: 126px; justify-content: center; position: relative; width: 126px; }
 .donut-chart { height: 100%; left: 0; overflow: visible; position: absolute; top: 0; width: 100%; }
