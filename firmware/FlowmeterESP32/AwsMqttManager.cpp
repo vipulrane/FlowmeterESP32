@@ -47,6 +47,36 @@ static bool publishStatus(const char *payload)
     return client.publish(topic.c_str(), payload);
 }
 
+static String dynamoSummaryTopic()
+{
+    const String source = AWS_IOT_SUMMARY_TOPIC;
+    const String prefix = "$aws/rules/";
+    if (!source.startsWith(prefix))
+    {
+        return "";
+    }
+
+    const int ruleStart = prefix.length();
+    const int ruleEnd = source.indexOf('/', ruleStart);
+    if (ruleEnd < 0)
+    {
+        return "";
+    }
+
+    const String ruleName = source.substring(ruleStart, ruleEnd);
+    const String summarySuffix = "_summary_";
+    const int suffixStart = ruleName.lastIndexOf(summarySuffix);
+    if (suffixStart < 0 || suffixStart + summarySuffix.length() >= ruleName.length())
+    {
+        return "";
+    }
+
+    const String dynamoRuleName =
+        ruleName.substring(0, suffixStart) + "_summary_dynamo_" +
+        ruleName.substring(suffixStart + summarySuffix.length());
+    return prefix + dynamoRuleName + source.substring(ruleEnd);
+}
+
 /**
  * @brief Handles incoming AWS IoT MQTT JSON payloads: supports remote Wi-Fi reset/switch
  *        (`reset_wifi`, `wifi_ssid`/`wifi_password`) and Modbus writes (`min_flow_rate`,
@@ -105,6 +135,34 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
         }
     }
 
+    const bool hasStoreInDynamo = doc.containsKey("storeInDynamo");
+    const bool hasStoreInS3 = doc.containsKey("storeInS3");
+    if (hasStoreInDynamo || hasStoreInS3)
+    {
+        if ((hasStoreInDynamo && !doc["storeInDynamo"].is<bool>()) ||
+            (hasStoreInS3 && !doc["storeInS3"].is<bool>()))
+        {
+            publishStatus("{\"success\":false,\"error\":\"Storage settings must be booleans\"}");
+            return;
+        }
+
+        const bool storeInDynamo = hasStoreInDynamo
+            ? doc["storeInDynamo"].as<bool>()
+            : deviceConfig.storeInDynamo;
+        const bool storeInS3 = hasStoreInS3
+            ? doc["storeInS3"].as<bool>()
+            : deviceConfig.storeInS3;
+        if (storeInS3 && !storeInDynamo)
+        {
+            publishStatus("{\"success\":false,\"error\":\"S3 archival requires DynamoDB storage\"}");
+            return;
+        }
+
+        deviceConfig.storeInDynamo = storeInDynamo;
+        deviceConfig.storeInS3 = storeInS3;
+        saveDeviceConfig();
+    }
+
     // Extract settings if provided
     bool hasFlowUnit   = doc.containsKey("flow_unit");
     bool hasVolumeUnit = doc.containsKey("volume_unit");
@@ -132,6 +190,16 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
 
     if (!hasFlowUnit && !hasVolumeUnit && !hasDamping && !hasFlowRange && !hasMinFlow && !hasMaxFlow)
     {
+        if (hasStoreInDynamo || hasStoreInS3)
+        {
+            char response[128];
+            snprintf(response, sizeof(response),
+                     "{\"success\":true,\"storeInDynamo\":%s,\"storeInS3\":%s}",
+                     deviceConfig.storeInDynamo ? "true" : "false",
+                     deviceConfig.storeInS3 ? "true" : "false");
+            publishStatus(response);
+            return;
+        }
         Serial.println("âŒ No valid settings found in payload");
         publishStatus("{\"success\":false,\"error\":\"No valid settings keys found\"}");
         return;
@@ -297,9 +365,18 @@ void handleAwsMqtt()
 
 bool publishTelemetrySummary(const TelemetrySummary &summary)
 {
-    if (AWS_IOT_SUMMARY_TOPIC[0] == '\0')
+    if (!deviceConfig.storeInDynamo)
     {
-        Serial.println("AWS Basic Ingest summary topic is not configured.");
+        return true;
+    }
+
+    const String dynamoTopic = deviceConfig.storeInS3 ? "" : dynamoSummaryTopic();
+    const char *summaryTopic = deviceConfig.storeInS3
+        ? AWS_IOT_SUMMARY_TOPIC
+        : dynamoTopic.c_str();
+    if (summaryTopic[0] == '\0')
+    {
+        Serial.println("AWS Basic Ingest storage topic is not configured.");
         return false;
     }
     if (!client.connected())
@@ -361,7 +438,7 @@ bool publishTelemetrySummary(const TelemetrySummary &summary)
         return false;
     }
 
-    const bool published = client.publish(AWS_IOT_SUMMARY_TOPIC, json);
+    const bool published = client.publish(summaryTopic, json);
     if (!published)
     {
         Serial.println("Telemetry summary publish failed; summary remains buffered in RAM.");

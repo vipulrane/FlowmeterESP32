@@ -1,3 +1,7 @@
+data "aws_iot_endpoint" "data" {
+  endpoint_type = "iot:Data-ATS"
+}
+
 resource "aws_iam_role" "api" {
   name = "${var.project_name}-api-${var.environment}"
 
@@ -18,6 +22,11 @@ resource "aws_iam_role_policy" "api_data" {
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["iot:Publish", "iot:RetainPublish"]
+        Resource = "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/esp32/flowmeter/settings/*"
+      },
       {
         Effect = "Allow"
         Action = [
@@ -90,6 +99,7 @@ resource "aws_lambda_function" "api" {
       COMPANIES_TABLE   = aws_dynamodb_table.companies.name
       PREFERENCES_TABLE = aws_dynamodb_table.preferences.name
       USER_POOL_ID      = aws_cognito_user_pool.users.id
+      IOT_ENDPOINT      = data.aws_iot_endpoint.data.endpoint_address
     }
   }
 

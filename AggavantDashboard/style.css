@@ -305,6 +305,12 @@ button { cursor: pointer; }
 .table-status.warning { color: #da900d; }
 .table-actions { color: #0871e8; display: flex; gap: 9px; }
 .table-actions button { background: transparent; border: 0; color: inherit; font-size: 13px; padding: 0; }
+.storage-switch { align-items: center; background: #cbd4e2; border: 0; border-radius: 999px; cursor: pointer; display: inline-flex; height: 18px; padding: 2px; transition: background .15s ease; width: 32px; }
+.storage-switch[aria-checked="true"] { background: #0871e8; }
+.storage-switch span { background: #fff; border-radius: 50%; height: 14px; transition: transform .15s ease; width: 14px; }
+.storage-switch[aria-checked="true"] span { transform: translateX(14px); }
+.storage-switch:disabled { cursor: not-allowed; opacity: .5; }
+.storage-switch:focus-visible { outline: 2px solid #1b3973; outline-offset: 2px; }
 .pagination { align-items: center; color: #6b7d99; display: flex; font-size: 9px; justify-content: space-between; padding: 9px 10px 2px; }
 .page-numbers { display: flex; gap: 4px; }
 .page-numbers button { background: white; border: 1px solid #e4eaf3; border-radius: 5px; color: #536b8e; font-size: 9px; height: 23px; width: 23px; }

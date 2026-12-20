@@ -1,10 +1,12 @@
 locals {
-  summary_rule_name        = replace("${var.project_name}_summary_${var.environment}", "-", "_")
-  alarm_rule_name          = replace("${var.project_name}_alarm_${var.environment}", "-", "_")
-  iot_rule_name_prefix     = replace(var.project_name, "-", "_")
-  basic_ingest_topic       = "$aws/rules/${local.summary_rule_name}/${var.mqtt_summary_topic}"
-  basic_ingest_alarm_topic = "$aws/rules/${local.alarm_rule_name}/esp32/flowmeter/alarm"
-  legacy_telemetry_topic   = "esp32/flowmeter/data"
+  summary_rule_name         = replace("${var.project_name}_summary_${var.environment}", "-", "_")
+  dynamo_rule_name          = replace("${var.project_name}_summary_dynamo_${var.environment}", "-", "_")
+  alarm_rule_name           = replace("${var.project_name}_alarm_${var.environment}", "-", "_")
+  iot_rule_name_prefix      = replace(var.project_name, "-", "_")
+  basic_ingest_topic        = "$aws/rules/${local.summary_rule_name}/${var.mqtt_summary_topic}"
+  basic_ingest_dynamo_topic = "$aws/rules/${local.dynamo_rule_name}/${var.mqtt_summary_topic}"
+  basic_ingest_alarm_topic  = "$aws/rules/${local.alarm_rule_name}/esp32/flowmeter/alarm"
+  legacy_telemetry_topic    = "esp32/flowmeter/data"
 }
 
 resource "aws_iam_role" "firehose" {
@@ -120,27 +122,33 @@ resource "aws_iam_role" "iot_rule" {
 }
 
 resource "aws_iam_role_policy" "iot_rule" {
-  name = "${var.project_name}-iot-summary-writes-${var.environment}"
+  name = "${var.project_name}-iot-rule-writes-${var.environment}"
   role = aws_iam_role.iot_rule.id
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Action = ["dynamodb:PutItem", "firehose:PutRecord", "firehose:PutRecordBatch", "sqs:SendMessage"]
-      Resource = [
-        aws_dynamodb_table.summaries.arn,
-        aws_dynamodb_table.alarms.arn,
-        aws_kinesis_firehose_delivery_stream.summaries.arn,
-        aws_sqs_queue.ingest_errors.arn
-      ]
-    }]
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = ["dynamodb:PutItem", "firehose:PutRecord", "firehose:PutRecordBatch"]
+        Resource = [
+          aws_dynamodb_table.summaries.arn,
+          aws_dynamodb_table.alarms.arn,
+          aws_kinesis_firehose_delivery_stream.summaries.arn
+        ]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage"]
+        Resource = aws_sqs_queue.ingest_errors.arn
+      }
+    ]
   })
 }
 
 resource "aws_iot_topic_rule" "summaries" {
   name        = local.summary_rule_name
-  description = "Route authenticated device flow summaries to recent DynamoDB and buffered S3 archive."
+  description = "Store enabled device summaries in DynamoDB and the buffered S3 archive."
   enabled     = true
   sql_version = "2016-03-23"
   sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality, networkType, signalDbm FROM '${var.mqtt_summary_topic}'"
@@ -165,6 +173,33 @@ resource "aws_iot_topic_rule" "summaries" {
       use_base64 = false
     }
   }
+
+  depends_on = [aws_iam_role_policy.iot_rule]
+}
+
+resource "aws_iot_topic_rule" "summaries_dynamo_only" {
+  name        = local.dynamo_rule_name
+  description = "Store enabled device summaries in DynamoDB without S3 archival."
+  enabled     = true
+  sql_version = "2016-03-23"
+  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality, networkType, signalDbm FROM '${var.mqtt_summary_topic}'"
+
+  dynamodbv2 {
+    role_arn = aws_iam_role.iot_rule.arn
+    put_item {
+      table_name = aws_dynamodb_table.summaries.name
+    }
+  }
+
+  error_action {
+    sqs {
+      role_arn   = aws_iam_role.iot_rule.arn
+      queue_url  = aws_sqs_queue.ingest_errors.url
+      use_base64 = false
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.iot_rule]
 }
 
 resource "aws_iot_topic_rule" "legacy_telemetry" {
@@ -207,6 +242,8 @@ resource "aws_iot_topic_rule" "legacy_telemetry" {
       use_base64 = false
     }
   }
+
+  depends_on = [aws_iam_role_policy.iot_rule]
 }
 
 resource "aws_iot_topic_rule" "alarms" {
@@ -230,6 +267,8 @@ resource "aws_iot_topic_rule" "alarms" {
       use_base64 = false
     }
   }
+
+  depends_on = [aws_iam_role_policy.iot_rule]
 }
 
 resource "aws_sqs_queue" "ingest_errors" {
@@ -259,6 +298,7 @@ resource "aws_iot_policy" "meter" {
         Resource = concat(
           [
             "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.summary_rule_name}/${var.mqtt_summary_topic}",
+            "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.dynamo_rule_name}/${var.mqtt_summary_topic}",
             "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.alarm_rule_name}/esp32/flowmeter/alarm",
             "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/esp32/flowmeter/status/$${iot:Connection.Thing.ThingName}"
           ],

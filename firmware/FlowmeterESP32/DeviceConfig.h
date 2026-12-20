@@ -28,6 +28,8 @@ struct DeviceConfiguration {
     uint16_t flowUnit;
     uint16_t volumeUnit;
     uint16_t damping;
+    bool storeInDynamo;
+    bool storeInS3;
     String wifiSsid;      ///< Primary/last active Wi-Fi SSID
     String wifiPassword;
     WifiProfile wifiProfiles[MAX_WIFI_PROFILES]; ///< Rotating list of up to 3 saved Wi-Fi networks

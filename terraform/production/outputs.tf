@@ -50,12 +50,22 @@ output "s3_archive_bucket" {
 
 output "iot_summary_rule_name" {
   value       = aws_iot_topic_rule.summaries.name
-  description = "AWS IoT Rule receiving the Basic Ingest summary topic."
+  description = "AWS IoT Rule storing summaries in DynamoDB and the buffered S3 archive."
+}
+
+output "iot_dynamo_only_rule_name" {
+  value       = aws_iot_topic_rule.summaries_dynamo_only.name
+  description = "AWS IoT Rule storing summaries only in DynamoDB."
 }
 
 output "iot_basic_ingest_topic" {
   value       = local.basic_ingest_topic
-  description = "Publish summaries to this reserved Basic Ingest topic."
+  description = "Publish summaries here to store them in DynamoDB and the buffered S3 archive."
+}
+
+output "iot_basic_ingest_dynamo_topic" {
+  value       = local.basic_ingest_dynamo_topic
+  description = "Publish summaries here to store them only in DynamoDB."
 }
 
 output "iot_basic_ingest_alarm_topic" {

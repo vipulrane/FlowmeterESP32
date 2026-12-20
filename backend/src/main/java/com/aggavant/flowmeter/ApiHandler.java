@@ -7,6 +7,8 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPResponse;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cognitoidentityprovider.CognitoIdentityProviderClient;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUserToGroupRequest;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminCreateUserRequest;
@@ -29,7 +31,10 @@ import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
+import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
+import software.amazon.awssdk.services.iotdataplane.model.PublishRequest;
 
+import java.net.URI;
 import java.time.DateTimeException;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -57,6 +62,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private final String companiesTable;
     private final String preferencesTable;
     private final String userPoolId;
+    private final IotDataPlaneClient iotData;
 
     public ApiHandler() {
         this(
@@ -68,7 +74,11 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 requiredEnv("ALARMS_TABLE"),
                 requiredEnv("COMPANIES_TABLE"),
                 requiredEnv("PREFERENCES_TABLE"),
-                requiredEnv("USER_POOL_ID"));
+                requiredEnv("USER_POOL_ID"),
+                IotDataPlaneClient.builder()
+                        .endpointOverride(URI.create("https://" + requiredEnv("IOT_ENDPOINT")))
+                        .region(Region.of(requiredEnv("AWS_REGION")))
+                        .build());
     }
 
     ApiHandler(
@@ -78,7 +88,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             String telemetryTable,
             String alarmsTable) {
         this(dynamo, null, devicesTable, membershipsTable, telemetryTable, alarmsTable,
-                "companies", "preferences", "user-pool");
+                "companies", "preferences", "user-pool", null);
     }
 
     ApiHandler(
@@ -91,6 +101,21 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             String companiesTable,
             String preferencesTable,
             String userPoolId) {
+        this(dynamo, cognito, devicesTable, membershipsTable, telemetryTable, alarmsTable,
+                companiesTable, preferencesTable, userPoolId, null);
+    }
+
+    ApiHandler(
+            DynamoDbClient dynamo,
+            CognitoIdentityProviderClient cognito,
+            String devicesTable,
+            String membershipsTable,
+            String telemetryTable,
+            String alarmsTable,
+            String companiesTable,
+            String preferencesTable,
+            String userPoolId,
+            IotDataPlaneClient iotData) {
         this.dynamo = dynamo;
         this.cognito = cognito;
         this.devicesTable = devicesTable;
@@ -100,6 +125,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         this.companiesTable = companiesTable;
         this.preferencesTable = preferencesTable;
         this.userPoolId = userPoolId;
+        this.iotData = iotData;
     }
 
     @Override
@@ -218,6 +244,12 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             return json(409, Map.of("error", "A Cognito user with that email already exists"));
         } catch (ConditionalCheckFailedException e) {
             return json(409, Map.of("error", "The requested record already exists or changed"));
+        } catch (DeviceSettingsDeliveryException e) {
+            if (context != null) {
+                context.getLogger().log("Device storage settings delivery failed");
+            }
+            return json(502, Map.of(
+                    "error", "Storage settings were saved but could not be sent to the device; retry the toggle"));
         } catch (RuntimeException e) {
             if (context != null) {
                 context.getLogger().log("Request failed: " + e.getClass().getSimpleName());
@@ -290,6 +322,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         putIfPresent(item, "plant", optionalString(body, "plant", 120));
         putIfPresent(item, "model", optionalString(body, "model", 80));
         putIfPresent(item, "flowUnitLabel", optionalString(body, "flowUnitLabel", 40));
+        item.put("storeInDynamo", booleanAttribute(
+                optionalBoolean(body, "storeInDynamo", true)));
+        item.put("storeInS3", booleanAttribute(
+                optionalBoolean(body, "storeInS3", true)));
         item.put("state", stringAttribute("active"));
         item.put("createdAt", numberAttribute(System.currentTimeMillis()));
         dynamo.putItem(PutItemRequest.builder()
@@ -302,7 +338,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
 
     private APIGatewayV2HTTPResponse updateDevice(APIGatewayV2HTTPEvent event, String deviceId) {
         Map<String, Object> body = requestBody(event);
-        rejectUnknownFields(body, Set.of("name", "plant", "model", "flowUnitLabel", "state"));
+        rejectUnknownFields(body, Set.of(
+                "name", "plant", "model", "flowUnitLabel", "state", "storeInDynamo", "storeInS3"));
         Map<String, AttributeValue> existingItem = dynamo.getItem(GetItemRequest.builder()
                 .tableName(devicesTable)
                 .key(Map.of("deviceId", stringAttribute(deviceId)))
@@ -336,12 +373,61 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             }
             item.put("state", stringAttribute(state));
         }
+        boolean storeInDynamo = body.containsKey("storeInDynamo")
+                ? optionalBoolean(body, "storeInDynamo", true)
+                : booleanValue(existingItem.get("storeInDynamo"), true);
+        boolean storeInS3 = body.containsKey("storeInS3")
+                ? optionalBoolean(body, "storeInS3", true)
+                : booleanValue(existingItem.get("storeInS3"), true);
+        if (storeInS3 && !storeInDynamo) {
+            throw new BadRequestException("DynamoDB storage must be enabled while S3 archival is enabled");
+        }
+        if (body.containsKey("storeInDynamo")) {
+            item.put("storeInDynamo", booleanAttribute(storeInDynamo));
+        }
+        if (body.containsKey("storeInS3")) {
+            item.put("storeInS3", booleanAttribute(storeInS3));
+        }
         dynamo.putItem(PutItemRequest.builder()
                 .tableName(devicesTable)
                 .item(item)
                 .conditionExpression("attribute_exists(deviceId)")
                 .build());
+        if (body.containsKey("storeInDynamo") || body.containsKey("storeInS3")) {
+            publishStorageSettings(deviceId, storeInDynamo, storeInS3);
+        }
         return json(200, Map.of("device", toPublicDeviceMap(item)));
+    }
+
+    private void publishStorageSettings(String deviceId, boolean storeInDynamo, boolean storeInS3) {
+        if (iotData == null) {
+            throw new DeviceSettingsDeliveryException();
+        }
+        try {
+            byte[] payload = JSON.writeValueAsBytes(Map.of(
+                    "storeInDynamo", storeInDynamo,
+                    "storeInS3", storeInS3));
+            iotData.publish(PublishRequest.builder()
+                    .topic("esp32/flowmeter/settings/" + deviceId)
+                    .qos(1)
+                    .retain(true)
+                    .payload(SdkBytes.fromByteArray(payload))
+                    .build());
+        } catch (JsonProcessingException e) {
+            throw new DeviceSettingsDeliveryException(e);
+        } catch (RuntimeException e) {
+            throw new DeviceSettingsDeliveryException(e);
+        }
+    }
+
+    private static final class DeviceSettingsDeliveryException extends RuntimeException {
+        private DeviceSettingsDeliveryException() {
+            super();
+        }
+
+        private DeviceSettingsDeliveryException(Throwable cause) {
+            super(cause);
+        }
     }
 
     private APIGatewayV2HTTPResponse listAdminUsers(
@@ -884,6 +970,15 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return trimmed.isEmpty() ? null : trimmed;
     }
 
+    private static boolean optionalBoolean(Map<String, Object> body, String field, boolean defaultValue) {
+        if (!body.containsKey(field)) return defaultValue;
+        Object value = body.get(field);
+        if (!(value instanceof Boolean result)) {
+            throw new BadRequestException("'" + field + "' must be a boolean");
+        }
+        return result;
+    }
+
     private static String requirePathId(String value, String label) {
         if (value == null || !ID_PATTERN.matcher(value).matches()) {
             throw new BadRequestException(label + " contains unsupported characters or is too long");
@@ -984,6 +1079,14 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
 
     private static AttributeValue numberAttribute(long value) {
         return AttributeValue.builder().n(Long.toString(value)).build();
+    }
+
+    private static AttributeValue booleanAttribute(boolean value) {
+        return AttributeValue.builder().bool(value).build();
+    }
+
+    private static boolean booleanValue(AttributeValue value, boolean defaultValue) {
+        return value == null || value.bool() == null ? defaultValue : value.bool();
     }
 
     private static AttributeValue assignedDeviceAttribute(Set<String> ids) {
@@ -1284,6 +1387,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 result.put(key, toJavaValue(value));
             }
         });
+        result.put("storeInDynamo", booleanValue(item.get("storeInDynamo"), true));
+        result.put("storeInS3", booleanValue(item.get("storeInS3"), true));
         return result;
     }
 

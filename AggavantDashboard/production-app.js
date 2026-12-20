@@ -1279,10 +1279,24 @@
     var companyId = companySelect.value;
     var rows = adminDevices.map(function (device) {
       var inactive = device.state === "inactive";
+      var storeInDynamo = device.storeInDynamo !== false;
+      var storeInS3 = device.storeInS3 !== false;
       return "<tr><td><strong>" + escapeHtml(device.deviceId) + "</strong></td><td>" +
         escapeHtml(device.name || "—") + "</td><td>" + escapeHtml(device.plant || "—") +
         "</td><td>" + escapeHtml(device.model || "—") + "</td><td>" +
-        escapeHtml(inactive ? "Inactive" : "Active") + '</td><td><div class="table-actions">' +
+        escapeHtml(inactive ? "Inactive" : "Active") + "</td><td>" +
+        '<button type="button" class="storage-switch" role="switch" aria-checked="' +
+        storeInDynamo + '" aria-label="' + (storeInDynamo ? "Disable" : "Enable") +
+        ' DynamoDB storage for ' + escapeHtml(device.deviceId) + '" data-storage-toggle="storeInDynamo" ' +
+        'data-device-id="' + escapeHtml(device.deviceId) + '"' +
+        (storeInS3 ? ' disabled title="Turn off S3 archival before disabling DynamoDB storage."' : "") +
+        "><span></span></button></td><td>" +
+        '<button type="button" class="storage-switch" role="switch" aria-checked="' +
+        storeInS3 + '" aria-label="' + (storeInS3 ? "Disable" : "Enable") +
+        ' S3 archival for ' + escapeHtml(device.deviceId) + '" data-storage-toggle="storeInS3" ' +
+        'data-device-id="' + escapeHtml(device.deviceId) + '"' +
+        (!storeInDynamo ? ' disabled title="Enable DynamoDB storage before S3 archival."' : "") +
+        "><span></span></button></td><td><div class=\"table-actions\">" +
         '<button type="button" class="button small" data-edit-device="' +
         escapeHtml(device.deviceId) + '">Edit</button><button type="button" class="button small" ' +
         'data-device-state="' + (inactive ? "active" : "inactive") + '" data-device-id="' +
@@ -1325,10 +1339,11 @@
         ? companySelect.options[companySelect.selectedIndex].text : companyId || "No organization") +
       '</div><span class="refresh-summary">' + (adminLoading ? "Loading…" : adminDevices.length + " records") +
       '</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Device ID</th>' +
-      "<th>Name</th><th>Location</th><th>Model</th><th>State</th><th>Actions</th></tr></thead><tbody>" +
-      (rows || '<tr><td colspan="6">No flowmeters are registered for this organization.</td></tr>') +
+      "<th>Name</th><th>Location</th><th>Model</th><th>State</th><th>DynamoDB</th>" +
+      "<th>S3 archive</th><th>Actions</th></tr></thead><tbody>" +
+      (rows || '<tr><td colspan="8">No flowmeters are registered for this organization.</td></tr>') +
       "</tbody></table></div></section>",
-      '<p class="production-note">Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately. Deactivation preserves registry and history.</p>'
+      '<p class="production-note">These controls apply to future periodic summary telemetry; alarm records keep their existing DynamoDB handling. Storage is enabled by default for new and existing flowmeters. A setting change is sent to the device and applies when it receives the update; if it is offline, the retained setting is applied after reconnecting. DynamoDB summaries expire after about 90 days. When S3 is enabled, the existing Firehose pipeline archives summaries to S3 after its normal buffer interval (up to about 15 minutes), not after 90 days. S3 requires DynamoDB storage. Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately.</p>'
     ].join("");
   }
 
@@ -1788,6 +1803,22 @@
     }
   }
 
+  async function updateDeviceStorage(deviceId, field, enabled, toggle) {
+    toggle.disabled = true;
+    try {
+      await apiRequest(
+        "/v1/admin/devices/" + encodeURIComponent(deviceId),
+        "PATCH",
+        { [field]: enabled });
+      showToast((field === "storeInDynamo" ? "DynamoDB storage " : "S3 archival ") +
+        (enabled ? "enabled." : "disabled."));
+      await loadAdminDevices();
+    } catch (error) {
+      adminError = error.message;
+      renderAdminDevicesPage();
+    }
+  }
+
   function signOut() {
     clearSession();
     var logout = new URL("/logout", config.hostedUiDomain);
@@ -1846,7 +1877,7 @@
     app.addEventListener("click", function (event) {
       var target = event.target.closest(
         "#refresh-button, [data-device-view], #load-history-button, #export-history-button, #print-report-button, " +
-        "[data-edit-device], [data-device-state], [data-cancel-device], " +
+        "[data-edit-device], [data-device-state], [data-storage-toggle], [data-cancel-device], " +
         "[data-edit-preferred-username], [data-cancel-preferred-username], [data-refresh-admin-users]");
       if (!target) return;
       if (target.id === "refresh-button") {
@@ -1862,6 +1893,12 @@
         renderAdminDevicesPage();
       } else if (target.hasAttribute("data-device-state")) {
         updateDeviceState(target.getAttribute("data-device-id"), target.getAttribute("data-device-state"));
+      } else if (target.hasAttribute("data-storage-toggle")) {
+        updateDeviceStorage(
+          target.getAttribute("data-device-id"),
+          target.getAttribute("data-storage-toggle"),
+          target.getAttribute("aria-checked") !== "true",
+          target);
       } else if (target.hasAttribute("data-cancel-device")) {
         editingDeviceId = "";
         renderAdminDevicesPage();

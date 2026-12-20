@@ -36,7 +36,7 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 
 ### Backend and AWS
 
-- The isolated Terraform stack is deployed to `dev`. It includes Cognito authentication, an API Gateway HTTP API/JWT authorizer, a Java Lambda API, DynamoDB device/membership/telemetry/alarm tables, IoT rules, Firehose/S3 archive delivery, and the private S3/CloudFront dashboard.
+- The isolated Terraform stack is deployed to `dev`. It includes Cognito authentication, an API Gateway HTTP API/JWT authorizer, a Java Lambda API, DynamoDB device/membership/telemetry/alarm tables, IoT rules, Firehose/S3 archive delivery, and the private S3/CloudFront dashboard. The updated per-device storage routing, firmware support, and API MQTT-setting delivery are code changes only and still need a reviewed Terraform apply and firmware rollout.
 - The API provides authenticated, tenant-scoped reads:
   - `GET /v1/devices`
   - `GET /v1/devices/{deviceId}/latest`

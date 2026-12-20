@@ -58,7 +58,7 @@ variable "cognito_logout_urls" {
 
 variable "mqtt_summary_topic" {
   type        = string
-  description = "Device topic path used by the Basic Ingest rule (without the reserved AWS prefix)."
+  description = "Device topic path for summaries archived to S3 and stored in DynamoDB."
   default     = "esp32/flowmeter/summary"
 }
 
@@ -70,7 +70,7 @@ variable "lambda_artifact_path" {
 
 variable "summary_retention_days" {
   type        = number
-  description = "Recent DynamoDB summary retention; older data is archived in S3."
+  description = "DynamoDB summary retention before TTL removes expired items."
   default     = 90
   validation {
     condition     = var.summary_retention_days == 90

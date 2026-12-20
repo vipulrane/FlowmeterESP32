@@ -66,6 +66,8 @@ void initDeviceConfig() {
     deviceConfig.flowUnit = (uint16_t)prefs.getUShort("flow_unit", 2);
     deviceConfig.volumeUnit = (uint16_t)prefs.getUShort("vol_unit", 7);
     deviceConfig.damping = (uint16_t)prefs.getUShort("damping", 0);
+    deviceConfig.storeInDynamo = prefs.getBool("store_dynamo", true);
+    deviceConfig.storeInS3 = prefs.getBool("store_s3", true);
 
     loadWifiProfilesFromPrefs();
 
@@ -106,6 +108,8 @@ void saveDeviceConfig() {
     prefs.putUShort("flow_unit", deviceConfig.flowUnit);
     prefs.putUShort("vol_unit", deviceConfig.volumeUnit);
     prefs.putUShort("damping", deviceConfig.damping);
+    prefs.putBool("store_dynamo", deviceConfig.storeInDynamo);
+    prefs.putBool("store_s3", deviceConfig.storeInS3);
 
     prefs.putString("wifi_ssid", deviceConfig.wifiSsid);
     prefs.putString("wifi_pass", deviceConfig.wifiPassword);
@@ -188,6 +192,8 @@ void resetDeviceConfigToDefaults() {
     deviceConfig.flowUnit = 2;
     deviceConfig.volumeUnit = 7;
     deviceConfig.damping = 0;
+    deviceConfig.storeInDynamo = true;
+    deviceConfig.storeInS3 = true;
 
     for (int i = 0; i < MAX_WIFI_PROFILES; i++) {
         deviceConfig.wifiProfiles[i].ssid = "";
@@ -217,6 +223,8 @@ String getDeviceConfigJson() {
     doc["flowUnit"] = deviceConfig.flowUnit;
     doc["volumeUnit"] = deviceConfig.volumeUnit;
     doc["damping"] = deviceConfig.damping;
+    doc["storeInDynamo"] = deviceConfig.storeInDynamo;
+    doc["storeInS3"] = deviceConfig.storeInS3;
     doc["wifiSsid"] = deviceConfig.wifiSsid;
 
     String output;
@@ -234,6 +242,11 @@ bool applyDeviceConfigFromJson(const String& jsonStr) {
         return false;
     }
 
+    if ((doc.containsKey("storeInDynamo") && !doc["storeInDynamo"].is<bool>()) ||
+        (doc.containsKey("storeInS3") && !doc["storeInS3"].is<bool>())) {
+        return false;
+    }
+
     if (doc.containsKey("deviceId")) deviceConfig.deviceId = doc["deviceId"].as<String>();
     if (doc.containsKey("customerId")) deviceConfig.customerId = doc["customerId"].as<String>();
     if (doc.containsKey("meterModel")) deviceConfig.meterModel = doc["meterModel"].as<String>();
@@ -242,6 +255,17 @@ bool applyDeviceConfigFromJson(const String& jsonStr) {
     if (doc.containsKey("flowUnit")) deviceConfig.flowUnit = doc["flowUnit"].as<uint16_t>();
     if (doc.containsKey("volumeUnit")) deviceConfig.volumeUnit = doc["volumeUnit"].as<uint16_t>();
     if (doc.containsKey("damping")) deviceConfig.damping = doc["damping"].as<uint16_t>();
+    bool storeInDynamo = doc.containsKey("storeInDynamo")
+        ? doc["storeInDynamo"].as<bool>()
+        : deviceConfig.storeInDynamo;
+    bool storeInS3 = doc.containsKey("storeInS3")
+        ? doc["storeInS3"].as<bool>()
+        : deviceConfig.storeInS3;
+    if (storeInS3 && !storeInDynamo) {
+        return false;
+    }
+    deviceConfig.storeInDynamo = storeInDynamo;
+    deviceConfig.storeInS3 = storeInS3;
 
     if (doc.containsKey("wifiSsid")) {
         String s = doc["wifiSsid"].as<String>();

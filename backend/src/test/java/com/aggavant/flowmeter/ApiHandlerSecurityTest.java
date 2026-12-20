@@ -27,6 +27,9 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.PutItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
+import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
+import software.amazon.awssdk.services.iotdataplane.model.PublishRequest;
+import software.amazon.awssdk.services.iotdataplane.model.PublishResponse;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
@@ -146,7 +149,9 @@ class ApiHandlerSecurityTest {
         assertEquals(Map.of(
                 "deviceId", "meter-1",
                 "companyId", "company-1",
-                "name", "Line 1"), response);
+                "name", "Line 1",
+                "storeInDynamo", true,
+                "storeInS3", true), response);
     }
 
     @Test
@@ -188,6 +193,30 @@ class ApiHandlerSecurityTest {
 
         assertEquals(403, response.getStatusCode());
         assertFalse(databaseCalled.get());
+    }
+
+    @Test
+    void dealersAndEndUsersCannotChangeDeviceStorageSettings() {
+        for (String group : List.of("Dealer", "EndUser")) {
+            AtomicBoolean databaseCalled = new AtomicBoolean();
+            DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                    DynamoDbClient.class.getClassLoader(),
+                    new Class<?>[] { DynamoDbClient.class },
+                    (proxy, method, arguments) -> {
+                        databaseCalled.set(true);
+                        throw new AssertionError("Storage settings must be authorized before database access");
+                    });
+            ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+            APIGatewayV2HTTPEvent event = authorizedRequest(
+                    group.toLowerCase(), "/v1/admin/devices/meter-1", "PATCH",
+                    Map.of("cognito:groups", "[\"" + group + "\"]"),
+                    "{\"storeInS3\":false}");
+
+            var response = handler.handleRequest(event, null);
+
+            assertEquals(403, response.getStatusCode(), group + " must not change storage settings");
+            assertFalse(databaseCalled.get(), group + " must be denied before database access");
+        }
     }
 
     @Test
@@ -249,7 +278,135 @@ class ApiHandlerSecurityTest {
         assertEquals("devices", written.get().tableName());
         assertEquals("company-1", written.get().item().get("companyId").s());
         assertEquals("active", written.get().item().get("state").s());
+        assertTrue(written.get().item().get("storeInDynamo").bool());
+        assertTrue(written.get().item().get("storeInS3").bool());
         assertEquals("attribute_not_exists(deviceId)", written.get().conditionExpression());
+    }
+
+    @Test
+    void superAdminCanDisableS3ArchivalForADevice() {
+        AtomicReference<PutItemRequest> written = new AtomicReference<>();
+        AtomicReference<PublishRequest> published = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build(),
+                                "storeInDynamo", AttributeValue.builder().bool(true).build(),
+                                "storeInS3", AttributeValue.builder().bool(true).build())).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        written.set((PutItemRequest) arguments[0]);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        IotDataPlaneClient iotData = (IotDataPlaneClient) Proxy.newProxyInstance(
+                IotDataPlaneClient.class.getClassLoader(),
+                new Class<?>[] { IotDataPlaneClient.class },
+                (proxy, method, arguments) -> {
+                    if ("publish".equals(method.getName())) {
+                        published.set((PublishRequest) arguments[0]);
+                        return PublishResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected IoT operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool", iotData);
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/devices/meter-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"storeInS3\":false}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(200, response.getStatusCode());
+        assertTrue(written.get().item().get("storeInDynamo").bool());
+        assertFalse(written.get().item().get("storeInS3").bool());
+        assertEquals("esp32/flowmeter/settings/meter-1", published.get().topic());
+        assertEquals(1, published.get().qos());
+        assertTrue(published.get().retain());
+        assertTrue(published.get().payload().asUtf8String().contains("\"storeInDynamo\":true"));
+        assertTrue(published.get().payload().asUtf8String().contains("\"storeInS3\":false"));
+    }
+
+    @Test
+    void failedStorageSettingsPublishReturnsRetryableErrorAfterSavingPreference() {
+        AtomicBoolean itemWritten = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build(),
+                                "storeInDynamo", AttributeValue.builder().bool(true).build(),
+                                "storeInS3", AttributeValue.builder().bool(true).build())).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        itemWritten.set(true);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        IotDataPlaneClient iotData = (IotDataPlaneClient) Proxy.newProxyInstance(
+                IotDataPlaneClient.class.getClassLoader(),
+                new Class<?>[] { IotDataPlaneClient.class },
+                (proxy, method, arguments) -> {
+                    if ("publish".equals(method.getName())) {
+                        throw new IllegalStateException("IoT endpoint unavailable");
+                    }
+                    throw new UnsupportedOperationException("Unexpected IoT operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool", iotData);
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/devices/meter-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"storeInS3\":false}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(502, response.getStatusCode());
+        assertTrue(itemWritten.get());
+        assertTrue(response.getBody().contains("retry the toggle"));
+    }
+
+    @Test
+    void deviceCannotEnableS3ArchivalWhenDynamoDbStorageIsDisabled() {
+        AtomicBoolean itemWritten = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build(),
+                                "storeInDynamo", AttributeValue.builder().bool(false).build(),
+                                "storeInS3", AttributeValue.builder().bool(false).build())).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        itemWritten.set(true);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/devices/meter-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"storeInS3\":true}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(400, response.getStatusCode());
+        assertFalse(itemWritten.get());
     }
 
     @Test

@@ -12,7 +12,7 @@ The original deployment remains in the legacy `terraform/` root and `dashboard/`
 
 - Firmware now samples and publishes a telemetry summary every 10 seconds. Failed publishes remain aggregated in RAM; this is not power-loss-safe store-and-forward, and PubSubClient does not confirm AWS rule delivery.
 - The 10-second cloud interval creates roughly six times the ingest and storage writes of the original one-minute target; cost estimates below still assume one-minute summaries and need recalculation before production rollout.
-- The new IoT rules route summaries to DynamoDB and buffered Firehose/S3, but failure-queue replay, archive retrieval, and full alarm operations still need implementation and tests.
+- The production Terraform now routes per-device storage choices through retained MQTT settings and separate Basic Ingest rules. This avoids a registry lookup on each telemetry message and keeps the existing buffered Firehose path; these changes have not yet been applied to the deployed dev stack.
 - The new API authorizes reads using Cognito `sub` plus trusted membership/device records. The endpoints for provisioning, user/device administration, exports, and remote settings are not implemented.
 - The new Aggavant dashboard is deployed with Cognito Hosted UI and the API; it is a read-only MVP. User management, reports, analytics history, and other actions are not yet wired to backend endpoints.
 - The legacy Cognito Identity Pool still permits unauthenticated identities and the legacy dashboard still has direct IoT access. Do not expose that legacy dashboard to customers.
@@ -26,9 +26,9 @@ Do not expose the legacy dashboard or guest IoT access to real customers. Do not
 ```text
 ESP32 with unique X.509 certificate
   -> AWS IoT Core Basic Ingest
-  -> IoT Rules
-  -> DynamoDB recent-summary table (90 days)
-  -> buffered S3 summary archive (10 years)
+  -> firmware routes each summary to the enabled storage path
+  -> DynamoDB summary table with about 90-day TTL
+  -> optional existing Firehose buffer to private S3 archive
 
 Browser
   -> S3 + CloudFront static dashboard
@@ -46,8 +46,8 @@ Use managed, pay-per-request services. Do not create EC2 instances, an ALB, or a
 2. Use AWS IoT Core Basic Ingest for eligible telemetry. Configure the reserved Basic Ingest topic and IoT Rule deliberately; Basic Ingest can avoid regular MQTT messaging charges, but IoT Rule processing/actions and downstream services remain billable.
 3. For the ₹300–₹400 annual AWS target, do not write every 10-second sample as a separate DynamoDB item. Keep the samples in a bounded device-side queue until upload.
 4. If 10-second cloud history for the latest 24 hours is required, upload compact hourly batches to a private S3 bucket and expire them after approximately one day. S3 lifecycle expiration is asynchronous, so do not treat it as an exact 24-hour deletion deadline. The API may return these objects only after checking the user's company/device authorization.
-5. Keep one-minute summaries in DynamoDB for 90 days and retain them in a private S3 archive for 10 years. A summary should preserve useful flow information: minimum, maximum, and average flow; totalizer end value or delta; alarm flags/count; sample count; and data-quality status. A single instantaneous point per minute can hide spikes.
-6. Have firmware produce one-minute summaries and route them through IoT Rules to the recent DynamoDB table and a buffered archive-delivery path. Batch archive objects (for example, hourly or daily compressed JSON Lines/Parquet); do not create one S3 object per minute or invoke Java Lambda once per sample. If firmware-side aggregation is not acceptable, measure the cost and failure handling of a server-side aggregator before adopting it.
+5. Keep summaries in DynamoDB for about 90 days using TTL. When S3 is enabled for a flowmeter, send its summaries through the existing buffered Firehose delivery path to the private S3 archive; do not add a per-device archive Lambda or index.
+6. Deliver per-device storage settings to firmware only when a user changes a toggle. Firmware persists them and chooses the DynamoDB-only or DynamoDB-plus-Firehose Basic Ingest topic. This avoids a paid per-message registry lookup; a firmware rollout is required for the controls to take effect.
 7. Keep alarms immediate and separate from historical batches. Batches must be acknowledged, retried safely, and deduplicated using stable event/sequence identifiers.
 8. AWS IoT Core MQTT payloads are limited to 128 KB. An hour of uncompressed samples may exceed this limit, so use a compact encoding/compression or split it into smaller acknowledged batches. Keep the device buffer bounded and persistent across power loss; account for flash endurance.
 9. Store event time in UTC and ingestion time separately. Device timestamps are useful for charts but must not determine company access.
@@ -62,7 +62,7 @@ At 10-second sampling, one device produces about 3,153,600 raw samples per year.
 - Implement stateless Java Lambda handlers for dashboard reads, device/user administration, reports, and exports. Keep telemetry ingestion on the IoT Rule path so a dashboard/API Lambda is not invoked for every sample.
 - Use bounded DynamoDB `Query` operations with pagination and explicit time limits; do not use table scans for dashboard requests.
 - Implement exports server-side. Authorize the requested devices/company before creating any CSV or temporary download link; private S3 objects and short-lived pre-signed URLs may be used for larger exports.
-- Publish remote settings only through a separately authorized backend operation. Validate the caller's role and device/company assignment, validate allowed setting names and ranges, and write an audit record. Never let a user-supplied device ID bypass the assignment check.
+- Publish remote settings only through a separately authorized backend operation. Validate the caller's role and device/company assignment, validate allowed setting names and ranges, and write an audit record. Never let a user-supplied device ID bypass the assignment check. Retain the storage settings so an offline device receives the latest values when it reconnects.
 - Poll the API at a reasonable interval (for example 30–60 seconds), cache latest values where appropriate, and avoid one-second browser polling across all devices.
 
 ### Data and tenant model
@@ -146,8 +146,8 @@ Assumptions: 24 active meters in `ap-south-1`, one-minute cloud summaries, optio
 | --- | ---: | --- |
 | AWS IoT Core Basic Ingest and IoT Rules | ₹40–₹60 | Basic Ingest avoids regular MQTT messaging charges where eligible; Rules/actions are still charged. |
 | DynamoDB summaries, queries, storage, and minimal backup allowance | ₹75–₹95 | About one summary write per minute; no 10-second raw item writes or unnecessary indexes. |
-| S3/Firehose archive and optional short-lived raw batches | ₹50–₹95 | Planning allowance for delivery, requests, about 24-hour raw batches, and ₹40–₹80/year for the mature 10-year summary archive in S3 Standard; reprice using the final buffer/object strategy. |
-| Java Lambda and API Gateway HTTP API | ₹40–₹60 | Functions run for dashboard/API requests, not every telemetry sample. |
+| S3 archive and optional short-lived raw batches | ₹50–₹95 | Planning allowance for archive requests, about 24-hour raw batches, and ₹40–₹80/year for the mature 10-year summary archive in S3 Standard; reprice using the final archive batch strategy. |
+| Java Lambda and API Gateway HTTP API | ₹40–₹60 | Functions run for dashboard/API requests and scheduled archive batches, not every telemetry sample. |
 | Static dashboard, CloudFront, DNS, and limited CloudWatch usage shared across 24 meters | ₹130–₹150 | No EC2, ALB, or NAT Gateway; bounded polling and short operational log retention. |
 | Cognito sign-in and groups/roles | ₹0 | Assumes eligible Lite/Essentials direct sign-in under the published MAU free tier. Groups have no separate fee. |
 | Low-volume email/SMS verification or MFA | ₹0–₹10 | SMS is separately charged; prefer authenticator-app MFA for privileged users. |
@@ -156,14 +156,14 @@ Assumptions: 24 active meters in `ap-south-1`, one-minute cloud summaries, optio
 
 At 10 years, one-minute summaries are estimated at 1.6–2.5 GB uncompressed per meter (about 38–60 GB for 24 meters). The ₹40–₹80 archive increment is a storage-only planning estimate at full retention; archive delivery, queries, restores, and retrieval can add cost. The archive grows over time, so its storage cost is lower in the first years.
 
-These are budget allocations, not current regional rate quotes. The branch's Firehose + SQS error path has not yet been measured, and 15-minute device partitions can create many small S3 objects; include Firehose processing, S3 request charges, and retrieval in a new estimate. Actual monthly cost depends on AWS prices, request volume, log volume, email/SMS use, item sizes, data transfer, and free-tier eligibility. Recalculate with the [AWS Pricing Calculator](https://calculator.aws/) and validate with a pilot before committing to this price.
+These are budget allocations, not current regional rate quotes. The existing Firehose/S3 delivery charges and actual record volume still need to be measured in a pilot. The storage toggles publish a retained settings message only when changed; they do not call DynamoDB once per telemetry sample. Actual monthly cost depends on AWS prices, request volume, log volume, email/SMS use, item sizes, data transfer, and free-tier eligibility. Recalculate with the [AWS Pricing Calculator](https://calculator.aws/) and validate with a pilot before committing to this price.
 
 ### Required choices to stay near the target
 
 1. **Do not store each 10-second sample as a DynamoDB row.** At 10-second raw sampling plus one summary per minute, about 3.68 million writes per meter per year would consume most or all of the target before API, hosting, and monitoring costs.
 2. **Persist minute summaries to DynamoDB for 90 days and archive them to S3 for 10 years.** At 525,600 summaries per year and items under 1 KB, the write volume is about 0.526 million write units per meter per year. This is a planning calculation; regional prices and indexes change the bill.
 3. **Use S3 for optional 10-second cloud history for the latest day.** Keep it as short-lived hourly objects, not individual database rows. If one-minute history is sufficient for the recent view too, do not upload the raw samples.
-4. **Use Basic Ingest and direct IoT Rule actions** for telemetry. Avoid a per-message Lambda, duplicate rule actions, and duplicate copies of the same readings.
+4. **Use Basic Ingest and direct IoT Rule actions** for telemetry. Avoid a per-message Lambda and duplicate copies of the same readings. Device-side routing selects a storage rule without a per-message settings lookup.
 5. **Keep the dashboard efficient:** request a company/device summary once per reasonable interval (for example 30–60 seconds), paginate history, cache latest results briefly, and generate exports only on demand.
 6. **Keep the low-cost services usage-based:** Java Lambda + API Gateway HTTP API, Cognito User Pool, S3/CloudFront, and DynamoDB on-demand. Do not add EC2, ALB, NAT Gateway, multi-region replicas, WAF, or paid Cognito threat-protection tiers without a documented need and revised budget.
 7. **Limit costs without removing essential controls:** no full-payload CloudWatch logs; set log retention deliberately; keep required security/audit events, backups, tenant authorization, device certificates, and error alarms. Use TOTP rather than SMS MFA where suitable.
@@ -175,7 +175,7 @@ Storing every 10-second reading in DynamoDB does **not** meet the low-cost targe
 
 1. **Foundation:** Confirm account ownership, production requirements, tenant model, data retention, cost budget, RPO/RTO, and device provisioning method.
 2. **Secure AWS baseline:** Replace guest/direct-browser IoT access, add API auth/authorization, scoped IAM, remote Terraform state, logging, backups, and budgets.
-3. **Ingestion and firmware:** Implement 10-second telemetry, minute summaries, buffered S3 archive delivery, per-device certificates/policies, secure commissioning, safe logging, retries, and signed update process.
+3. **Ingestion and firmware:** Implement 10-second telemetry, minute summaries, per-device storage settings, buffered Firehose delivery, per-device certificates/policies, secure commissioning, safe logging, retries, and signed update process.
 4. **Dashboard/API:** Implement the Java Lambda API, tenant-scoped reads/exports, Cognito login, and server-authorized device commands.
 5. **Verification:** Run automated unit/integration/tenant-isolation/security tests, restore and failure tests, and a 1–2 device pilot.
 6. **Launch:** Review pilot costs and results, deploy to 24 meters in stages, monitor for 30 days, then approve broader rollout.
