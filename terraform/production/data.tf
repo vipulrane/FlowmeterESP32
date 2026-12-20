@@ -24,7 +24,7 @@ resource "aws_dynamodb_table" "summaries" {
   }
 
   server_side_encryption {
-    enabled = true
+    enabled = false
   }
 }
 
@@ -54,7 +54,7 @@ resource "aws_dynamodb_table" "alarms" {
   }
 
   server_side_encryption {
-    enabled = true
+    enabled = false
   }
 }
 
@@ -85,7 +85,7 @@ resource "aws_dynamodb_table" "devices" {
   }
 
   server_side_encryption {
-    enabled = true
+    enabled = false
   }
 }
 
@@ -117,7 +117,7 @@ resource "aws_dynamodb_table" "memberships" {
   }
 
   server_side_encryption {
-    enabled = true
+    enabled = false
   }
 }
 
@@ -136,7 +136,7 @@ resource "aws_dynamodb_table" "companies" {
   }
 
   server_side_encryption {
-    enabled = true
+    enabled = false
   }
 }
 
@@ -155,7 +155,7 @@ resource "aws_dynamodb_table" "preferences" {
   }
 
   server_side_encryption {
-    enabled = true
+    enabled = false
   }
 }
 
