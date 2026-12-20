@@ -2149,6 +2149,12 @@
     document.getElementById("menu-button").addEventListener("click", function () {
       document.getElementById("sidebar").classList.toggle("open");
     });
+    var sidebarNarrowQuery = window.matchMedia("(max-width: 1180px)");
+    window.addEventListener("resize", function () {
+      if (sidebarNarrowQuery.matches) {
+        document.getElementById("sidebar").classList.remove("open");
+      }
+    });
     companySelect.addEventListener("change", async function () {
       historyResult = null;
       historyError = "";
