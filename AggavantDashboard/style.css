@@ -56,13 +56,14 @@ button { cursor: pointer; }
 .nav-icon { align-items: center; display: inline-flex; font-size: 17px; height: 19px; justify-content: center; width: 19px; }
 .sidebar-promo {
   background: #10294a;
-  border-radius: 9px;
+  border-radius: 12px;
   height: 207px;
   margin-top: auto;
   overflow: hidden;
   position: relative;
 }
 .promo-image {
+  border-radius: 12px;
   display: block;
   height: 100%;
   object-fit: contain;
