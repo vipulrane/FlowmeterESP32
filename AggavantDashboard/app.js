@@ -87,18 +87,22 @@ function statusPill(status) {
 }
 
 function deviceCard(device) {
+  const online = device.status !== "Offline";
   return `<article class="device-card">
     <div class="device-card-head"><span class="device-id">${device.id}</span>${statusPill(device.status)}
       <button class="button small soft" data-action="export-device" data-id="${device.id}">⇩ Export</button></div>
     <div class="device-company">${device.company}</div>
     <div class="device-location">⌖ ${device.plant}</div>
-    <div class="device-reading"><div class="reading-value">${device.flow.toFixed(1)}<small>m³/h</small></div>${miniChart()}</div>
-    <div class="device-meta"><div><span>Totalizer</span><strong>${device.total} m³</strong></div><div><span>Last Active</span><strong>${device.status === "Offline" ? "1 hour ago" : "2 min ago"}</strong></div></div>
+    <div class="device-reading"><div class="reading-value">${device.flow.toFixed(1)}${online ? " <small>m³/h</small>" : ""}</div>${miniChart()}</div>
+    <div class="device-meta"><div><span>Totalizer</span><strong>${device.total}${online ? " m³" : ""}</strong></div><div><span>Last Active</span><strong>${device.status === "Offline" ? "1 hour ago" : "2 min ago"}</strong></div></div>
   </article>`;
 }
 
 function deviceTableRows(list = devices) {
-  return list.map(d => `<tr><td><strong>${d.id}</strong></td><td>${d.name}</td><td>${d.company}</td><td>${d.plant}</td><td>${d.flow.toFixed(1)} m³/h</td><td>${d.total} m³</td><td><span class="table-status ${d.status.toLowerCase()}">${d.status}</span></td><td>${d.seen}</td><td><div class="table-actions"><button title="Edit device" data-action="edit-device" data-id="${d.id}">✎</button><button title="Delete device" data-action="delete-device" data-id="${d.id}">⌫</button></div></td></tr>`).join("");
+  return list.map(d => {
+    const online = d.status !== "Offline";
+    return `<tr><td><strong>${d.id}</strong></td><td>${d.name}</td><td>${d.company}</td><td>${d.plant}</td><td>${d.flow.toFixed(1)}${online ? " m³/h" : ""}</td><td>${d.total}${online ? " m³" : ""}</td><td><span class="table-status ${d.status.toLowerCase()}">${d.status}</span></td><td>${d.seen}</td><td><div class="table-actions"><button title="Edit device" data-action="edit-device" data-id="${d.id}">✎</button><button title="Delete device" data-action="delete-device" data-id="${d.id}">⌫</button></div></td></tr>`;
+  }).join("");
 }
 
 function activityList() {

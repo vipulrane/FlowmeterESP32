@@ -964,9 +964,10 @@
       '<div class="device-company">', escapeHtml(device.companyName || device.companyId || "—"), "</div>",
       '<div class="device-location">⌖ ', escapeHtml(device.plant || "Location not set"), "</div>",
       '<div class="device-reading"><div class="reading-value">', flow,
-      "<small>", escapeHtml(flowUnit(device, reading)), "</small></div>", deviceMiniChart(online), "</div>",
+      online ? " <small>" + escapeHtml(flowUnit(device, reading)) + "</small>" : "",
+      "</div>", deviceMiniChart(online), "</div>",
       '<div class="device-meta"><div><span>Totalizer</span><strong>', totalizer,
-      " ", escapeHtml(volumeUnit(reading && reading.volumeUnit)),
+      online ? " " + escapeHtml(volumeUnit(reading && reading.volumeUnit)) : "",
       '</strong></div><div><span>Last active</span><strong>',
       escapeHtml(relativeTime(timestamp)), "</strong></div></div>",
       "</article>"
@@ -982,10 +983,10 @@
       "<td>", escapeHtml(device.name || id), "</td>",
       "<td>", escapeHtml(device.companyName || device.companyId || "—"), "</td>",
       "<td>", escapeHtml(device.plant || "—"), "</td>",
-      "<td>", reading ? formatNumber(displayFlowRate(reading), 2) + " " +
-        escapeHtml(flowUnit(device, reading)) : "—", "</td>",
-      "<td>", reading ? formatNumber(reading.totalizer, 3) + " " +
-        escapeHtml(volumeUnit(reading.volumeUnit)) : "—", "</td>",
+      "<td>", reading ? formatNumber(displayFlowRate(reading), 2) +
+        (online ? " " + escapeHtml(flowUnit(device, reading)) : "") : "—", "</td>",
+      "<td>", reading ? formatNumber(reading.totalizer, 3) +
+        (online ? " " + escapeHtml(volumeUnit(reading.volumeUnit)) : "") : "—", "</td>",
       '<td><span class="table-status ', online ? "" : "offline", '">',
       online ? "Online" : "Offline", "</span></td>",
       "<td>", escapeHtml(reading ? formatTime(reading.timestamp) : "—"), "</td></tr>"
