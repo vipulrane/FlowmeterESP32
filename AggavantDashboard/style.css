@@ -55,25 +55,20 @@ button { cursor: pointer; }
 .nav-item.active { background: linear-gradient(100deg, #0879f4, #0565d5); box-shadow: 0 4px 14px rgba(0, 94, 210, .2); }
 .nav-icon { align-items: center; display: inline-flex; font-size: 17px; height: 19px; justify-content: center; width: 19px; }
 .sidebar-promo {
-  background: #18395f;
+  background: #10294a;
   border-radius: 9px;
   height: 207px;
   margin-top: auto;
   overflow: hidden;
-  padding: 10px 11px;
   position: relative;
 }
-.promo-photo {
-  background:
-    linear-gradient(180deg, transparent 48%, rgba(14, 36, 61, .32) 49%),
-    repeating-linear-gradient(90deg, transparent 0 15px, rgba(35, 63, 83, .8) 16px 21px, transparent 22px 33px),
-    linear-gradient(140deg, #a9c9dd, #6f96b1 52%, #334f66);
-  height: 128px;
-  margin: -1px -11px 8px;
-  opacity: .9;
+.promo-image {
+  display: block;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  width: 100%;
 }
-.sidebar-promo strong { font-size: 13px; line-height: 1.35; position: relative; z-index: 1; }
-.promo-wave { border-top: 4px solid #0786ff; border-radius: 50%; bottom: -19px; height: 54px; left: -9px; position: absolute; transform: rotate(-13deg); width: 122%; }
 .sidebar-foot { color: #a9bad0; font-size: 9px; padding: 12px 4px 0; }
 
 .workspace { margin-left: 172px; min-height: 100vh; }
@@ -250,6 +245,7 @@ button { cursor: pointer; }
 .chart-panel, .status-panel, .activity-panel { min-height: 220px; }
 .chart-panel .panel-heading { flex-wrap: wrap; }
 .legend { color: #40577f; display: flex; font-size: 9px; gap: 13px; justify-content: flex-end; }
+.chart-panel > .legend { padding-right: 12px; }
 .legend span { align-items: center; display: inline-flex; gap: 5px; }
 .legend i { background: #1672ee; border-radius: 50%; height: 8px; width: 8px; }
 .legend i.cyan { background: #13abe9; }
@@ -262,6 +258,7 @@ button { cursor: pointer; }
 .chart-area { fill: url(#chartFill); opacity: .16; }
 .chart-area.secondary { fill: url(#chartFillCyan); }
 .chart-dot { fill: #1473ef; stroke: white; stroke-width: 2; }
+.chart-hit-target { cursor: help; fill: transparent; pointer-events: all; }
 .status-content { align-items: center; display: flex; gap: 20px; justify-content: center; min-height: 165px; padding: 12px; }
 .donut { align-items: center; background: none; border-radius: 50%; display: flex; height: 126px; justify-content: center; position: relative; width: 126px; }
 .donut-chart { height: 100%; left: 0; overflow: visible; position: absolute; top: 0; width: 100%; }

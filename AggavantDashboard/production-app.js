@@ -828,6 +828,12 @@
     var maximumPoints = samples.map(function (sample, index) {
       return x(index) + "," + y(sample.maximumFlowRate);
     }).join(" ");
+    var timeFormatter = new Intl.DateTimeFormat("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
+    var unit = flowUnit(device, latestByDevice.get(String(device.deviceId || "")));
     var grid = [0, 1, 2, 3, 4].map(function (index) {
       var value = minimum + (maximum - minimum) * index / 4;
       var lineY = top + innerHeight - innerHeight * index / 4;
@@ -838,13 +844,27 @@
     }).join("");
     var labelIndexes = Array.from(new Set([0, Math.floor((samples.length - 1) / 2), samples.length - 1]));
     var labels = labelIndexes.map(function (index) {
-      var time = new Intl.DateTimeFormat("en-IN", {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit"
-      }).format(new Date(samples[index].timestamp));
+      var time = timeFormatter.format(new Date(samples[index].timestamp));
       return '<text class="chart-label" x="' + x(index) + '" y="' + (height - 4) +
-        '" text-anchor="middle">' + escapeHtml(time) + "</text>";
+        '" text-anchor="' + (index === samples.length - 1 ? "end" : "middle") +
+        '">' + escapeHtml(time) + "</text>";
+    }).join("");
+
+    var points = samples.map(function (sample, index) {
+      var tooltip = escapeHtml([
+        timeFormatter.format(new Date(sample.timestamp)),
+        "Current flow: " + formatNumber(sample.currentFlowRate, 2) + " " + unit,
+        "Interval peak: " + formatNumber(sample.maximumFlowRate, 2) + " " + unit
+      ].join("\n"));
+      var title = "<title>" + tooltip + "</title>";
+      return [
+        '<circle class="chart-dot" cx="' + x(index) + '" cy="' +
+          y(sample.currentFlowRate) + '" r="2.5"/>',
+        '<circle class="chart-hit-target" cx="' + x(index) + '" cy="' +
+          y(sample.currentFlowRate) + '" r="8">' + title + "</circle>",
+        '<circle class="chart-hit-target" cx="' + x(index) + '" cy="' +
+          y(sample.maximumFlowRate) + '" r="8">' + title + "</circle>"
+      ].join("");
     }).join("");
 
     return [
@@ -858,9 +878,7 @@
       left, ",", top + innerHeight, " ", flowPoints, " ", left + innerWidth, ",", top + innerHeight, '"/>',
       '<polyline class="chart-line secondary" points="', maximumPoints, '"/>',
       '<polyline class="chart-line" points="', flowPoints, '"/>',
-      samples.map(function (sample, index) {
-        return '<circle class="chart-dot" cx="' + x(index) + '" cy="' + y(sample.currentFlowRate) + '" r="2.5"/>';
-      }).join(""),
+      points,
       labels,
       "</svg>"
     ].join("");
