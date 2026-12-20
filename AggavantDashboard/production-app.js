@@ -2146,13 +2146,22 @@
         if (emailInput) emailInput.focus();
       }
     });
-    document.getElementById("menu-button").addEventListener("click", function () {
-      document.getElementById("sidebar").classList.toggle("open");
+    var sidebarElement = document.getElementById("sidebar");
+    var menuButton = document.getElementById("menu-button");
+    menuButton.addEventListener("click", function () {
+      sidebarElement.classList.toggle("open");
     });
     var sidebarNarrowQuery = window.matchMedia("(max-width: 1180px)");
     window.addEventListener("resize", function () {
       if (sidebarNarrowQuery.matches) {
-        document.getElementById("sidebar").classList.remove("open");
+        sidebarElement.classList.remove("open");
+      }
+    });
+    document.addEventListener("click", function (event) {
+      if (sidebarNarrowQuery.matches &&
+          !sidebarElement.contains(event.target) &&
+          !menuButton.contains(event.target)) {
+        sidebarElement.classList.remove("open");
       }
     });
     companySelect.addEventListener("change", async function () {
