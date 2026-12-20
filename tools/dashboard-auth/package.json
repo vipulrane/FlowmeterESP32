@@ -1,0 +1,14 @@
+{
+  "name": "aggavant-dashboard-auth-bundle",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "build": "esbuild src/auth-entry.js --bundle --platform=browser --format=iife --outfile=../../AggavantDashboard/cognito-auth.js --minify"
+  },
+  "dependencies": {
+    "aws-amplify": "6.22.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

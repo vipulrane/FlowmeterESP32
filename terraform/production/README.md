@@ -4,7 +4,7 @@ This is a new Terraform root. It does not import, rename, or modify resources ma
 
 ## What this stack creates
 
-- Cognito User Pool hosted sign-in (public SPA client; no Identity Pool or guest role)
+- Cognito User Pool SRP sign-in (public SPA client; Hosted UI available for account recovery; no Identity Pool or guest role)
 - API Gateway HTTP API with a Cognito JWT authorizer and request throttling
 - Java 17 Lambda API for tenant-scoped device/history reads, SuperAdmin provisioning, and company-scoped Dealer user management
 - Separate company, organization-preferences, device registry, membership, summary, and alarm DynamoDB tables
@@ -20,7 +20,7 @@ The existing production resources are deliberately not referenced. Do not initia
 1. Create a dedicated, encrypted, versioned S3 bucket for Terraform state in the intended account. Restrict its bucket policy to named deployment roles. State locking uses S3 lockfiles.
 2. Copy `backend.hcl.example` to `backend.hcl`, enter the actual state bucket and an environment-specific key, and keep that file private.
 3. Copy `terraform.tfvars.example` to `terraform.tfvars`. Verify the 12-digit account ID, unique Cognito domain prefix, environment, dashboard callback URLs, and allowed dashboard origins.
-4. Build the Lambda artifact from the repository root with `mvn -f backend/pom.xml clean package`. The generated `backend/target/flowmeter-api.jar` is ignored by Git.
+4. Build the Lambda artifact from the repository root with `mvn -f backend/pom.xml clean package`. Build the dashboard Cognito SRP bundle with `cd tools/dashboard-auth`, `npm ci`, and `npm run build`; this generates `AggavantDashboard/cognito-auth.js`, which is deployed with the dashboard assets. The generated `backend/target/flowmeter-api.jar` is ignored by Git.
 5. Run `terraform init -backend-config=backend.hcl`, `terraform fmt -check -recursive`, `terraform validate`, and `terraform plan`. Review the account, costs, and all changes. This update keeps the existing Firehose stream, removes the delayed-archive index and scheduled Lambda, and adds a DynamoDB-only ingestion rule plus API permission for retained device-setting messages. Confirm the archive bucket and stored data are not being destroyed, and reject any unexpected destroys. Do not apply to production until all production acceptance gates in `docs/PRODUCTION_PLAN.md` pass.
 
 For a first dev deployment, localhost callback/origin values are provided. After the first plan/apply yields a CloudFront URL, update both callback/logout URLs and `dashboard_origins` to that exact HTTPS origin, then review and apply the follow-up plan.

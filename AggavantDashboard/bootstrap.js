@@ -12,8 +12,11 @@
   }
 
   var config = window.AGGAVANT_CONFIG || {};
-  if (config.apiBaseUrl && config.userPoolClientId && config.hostedUiDomain) {
-    loadScript("production-app.js")
+  if (config.apiBaseUrl && config.userPoolId && config.userPoolClientId && config.hostedUiDomain) {
+    loadScript("cognito-auth.js")
+      .then(function () {
+        return loadScript("production-app.js");
+      })
       .then(function () {
         window.startAggavantProductionApp();
       })

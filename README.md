@@ -134,7 +134,7 @@ For a beginner-friendly Windows walkthrough covering AWS account access, Terrafo
 
 For the target low-cost production architecture, security requirements, staged rollout, and production acceptance gates, see [docs/PRODUCTION_PLAN.md](docs/PRODUCTION_PLAN.md).
 
-The `Aggavant-2` branch adds a separate production-stack scaffold: Cognito Hosted UI sign-in, a JWT-protected Java API, scoped device/membership/summary tables, Basic Ingest rules, per-flowmeter DynamoDB/S3 storage controls routed by firmware, private CloudFront dashboard hosting, and an API-backed Aggavant dashboard mode. It intentionally does not reuse the existing Terraform state.
+The `Aggavant-2` branch adds a separate production stack: inline Cognito SRP email/password sign-in with the Hosted UI available for account recovery, a JWT-protected Java API, scoped device/membership/summary tables, Basic Ingest rules, per-flowmeter DynamoDB/S3 storage controls routed by firmware, private CloudFront dashboard hosting, and an API-backed Aggavant dashboard mode. It intentionally does not reuse the existing Terraform state.
 
 This scaffold is **not yet production-ready**: archived-history reads, user/device administration, exports, remote settings, durable firmware offline storage, production account/state bootstrap, and acceptance testing still need completion. Do not apply it to a production account until [terraform/production/README.md](terraform/production/README.md) and the production acceptance gates have been followed.
 

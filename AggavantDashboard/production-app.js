@@ -4,10 +4,12 @@
   var config = window.AGGAVANT_CONFIG;
   var app = document.getElementById("app-content");
   var companySelect = document.getElementById("company-select");
+  var cognitoAuth = window.AggavantCognitoAuth;
   var accessToken = null;
   var idToken = null;
   var refreshToken = null;
   var tokenExpiresAt = 0;
+  var pendingSignIn = null;
   var devices = [];
   var latestByDevice = new Map();
   var trendHistory = new Map();
@@ -53,6 +55,7 @@
   };
   var verifierKey = "aggavant_pkce_verifier";
   var stateKey = "aggavant_oauth_state";
+  var authModeKey = "aggavant_auth_mode";
 
   function encodeBase64Url(bytes) {
     var binary = Array.from(bytes, function (byte) {
@@ -76,19 +79,119 @@
     return window.location.origin + window.location.pathname;
   }
 
-  function renderSignIn(message) {
+  function signInChallengeFields(challenge) {
+    var step = challenge.signInStep;
+    if (step === "CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED") {
+      var fields = [
+        '<label for="sign-in-new-password">New password</label>',
+        '<input id="sign-in-new-password" name="newPassword" type="password" autocomplete="new-password" required>'
+      ];
+      (challenge.missingAttributes || []).forEach(function (attribute, index) {
+        var type = attribute === "email" ? "email" : (attribute === "phone_number" ? "tel" : "text");
+        var label = attribute.replace(/^custom:/, "").replace(/[_-]+/g, " ");
+        fields.push(
+          '<label for="sign-in-required-' + index + '">' + escapeHtml(label) + "</label>",
+          '<input id="sign-in-required-' + index + '" type="' + type +
+            '" autocomplete="off" required data-required-attribute="' + escapeHtml(attribute) + '">'
+        );
+      });
+      return fields.join("");
+    }
+
+    if (step === "CONTINUE_SIGN_IN_WITH_MFA_SELECTION" ||
+        step === "CONTINUE_SIGN_IN_WITH_MFA_SETUP_SELECTION" ||
+        step === "CONTINUE_SIGN_IN_WITH_FIRST_FACTOR_SELECTION") {
+      var choices = step === "CONTINUE_SIGN_IN_WITH_FIRST_FACTOR_SELECTION"
+        ? challenge.nextStep.availableFactors
+        : challenge.nextStep.allowedMFATypes;
+      if (!Array.isArray(choices) || !choices.length) return "";
+      return [
+        '<label for="sign-in-challenge-response">Verification method</label>',
+        '<select id="sign-in-challenge-response" name="challengeResponse" required>',
+        choices.map(function (choice) {
+          return '<option value="' + escapeHtml(choice) + '">' +
+            escapeHtml(String(choice).replace(/_/g, " ").toLowerCase()) + "</option>";
+        }).join(""),
+        "</select>"
+      ].join("");
+    }
+
+    if (step === "CONTINUE_SIGN_IN_WITH_EMAIL_SETUP") {
+      return [
+        '<label for="sign-in-challenge-response">Email address</label>',
+        '<input id="sign-in-challenge-response" name="challengeResponse" type="email" autocomplete="email" required>'
+      ].join("");
+    }
+
+    if (step === "CONTINUE_SIGN_IN_WITH_TOTP_SETUP") {
+      var setup = challenge.nextStep.totpSetupDetails;
+      var secret = setup && setup.sharedSecret ? setup.sharedSecret : "";
+      return [
+        "<p>Set up an authenticator app with this key, then enter its verification code.</p>",
+        '<p class="auth-secret"><code>' + escapeHtml(secret) + "</code></p>",
+        '<label for="sign-in-challenge-response">Authenticator code</label>',
+        '<input id="sign-in-challenge-response" name="challengeResponse" inputmode="numeric" autocomplete="one-time-code" required>'
+      ].join("");
+    }
+
+    if (step === "CONFIRM_SIGN_IN_WITH_TOTP_CODE" ||
+        step === "CONFIRM_SIGN_IN_WITH_SMS_CODE" ||
+        step === "CONFIRM_SIGN_IN_WITH_EMAIL_CODE" ||
+        step === "CONFIRM_SIGN_IN_WITH_CUSTOM_CHALLENGE") {
+      return [
+        '<label for="sign-in-challenge-response">Verification code</label>',
+        '<input id="sign-in-challenge-response" name="challengeResponse" inputmode="numeric" autocomplete="one-time-code" required>'
+      ].join("");
+    }
+
+    if (step === "CONFIRM_SIGN_IN_WITH_PASSWORD") {
+      return [
+        '<label for="sign-in-challenge-response">Password</label>',
+        '<input id="sign-in-challenge-response" name="challengeResponse" type="password" autocomplete="current-password" required>'
+      ].join("");
+    }
+
+    return "";
+  }
+
+  function renderSignIn(message, challenge) {
+    var fields = challenge ? signInChallengeFields(challenge) : [
+      '<label for="sign-in-email">Email</label>',
+      '<input id="sign-in-email" name="username" type="email" autocomplete="username" required>',
+      '<label for="sign-in-password">Password</label>',
+      '<input id="sign-in-password" name="password" type="password" autocomplete="current-password" required>'
+    ].join("");
+    var canContinue = !challenge || Boolean(fields);
     app.innerHTML = [
       '<section class="panel auth-panel">',
       '<h1>Aggavant Flowmeter Dashboard</h1>',
-      '<p>', message || "Sign in with your organization account to continue.", "</p>",
-      '<button class="button primary" id="sign-in-button">Sign in</button>',
+      '<p>Sign in with your organization account to continue.</p>',
+      message ? '<p class="auth-error" role="alert">' + escapeHtml(message) + "</p>" : "",
+      canContinue ? [
+        '<form class="auth-form" id="sign-in-form">',
+        fields,
+        '<button class="button primary" id="sign-in-button" type="submit">',
+        challenge ? "Continue" : "Sign in",
+        "</button>",
+        "</form>"
+      ].join("") : "",
+      '<button class="auth-link" id="hosted-sign-in-button" type="button">',
+      "Use Cognito sign-in",
+      "</button>",
       "</section>"
     ].join("");
-    document.getElementById("sign-in-button").addEventListener("click", beginSignIn);
+    var form = document.getElementById("sign-in-form");
+    if (form) {
+      form.addEventListener("submit", submitCognitoSignIn);
+    }
+    document.getElementById("hosted-sign-in-button").addEventListener("click", beginSignIn);
   }
 
   async function beginSignIn() {
     try {
+      if (sessionStorage.getItem(authModeKey) === "srp") {
+        await clearSession();
+      }
       var verifier = randomVerifier();
       var oauthState = randomVerifier();
       sessionStorage.setItem(verifierKey, verifier);
@@ -109,6 +212,114 @@
       console.error("Could not start sign-in:", error);
       renderSignIn("Sign-in could not be started. Please try again.");
     }
+  }
+
+  function signInErrorMessage(error) {
+    var name = error && error.name;
+    if (name === "NotAuthorizedException" || name === "UserNotFoundException") {
+      return "Email or password is incorrect.";
+    }
+    if (name === "UserNotConfirmedException") {
+      return "This account needs confirmation. Continue with Cognito sign-in.";
+    }
+    if (name === "PasswordResetRequiredException") {
+      return "A password reset is required. Continue with Cognito sign-in.";
+    }
+    if (name === "NetworkError" || name === "TypeError") {
+      return "Could not reach Cognito. Check your connection and try again.";
+    }
+    return "Cognito could not complete sign-in. Please try again or use Cognito sign-in.";
+  }
+
+  async function submitCognitoSignIn(event) {
+    event.preventDefault();
+    var form = event.currentTarget;
+    var button = document.getElementById("sign-in-button");
+    button.disabled = true;
+    button.textContent = "Signing in...";
+
+    try {
+      if (!pendingSignIn) {
+        var username = form.elements.username.value.trim();
+        var password = form.elements.password.value;
+        if (!username || !password) {
+          renderSignIn("Enter your email and password to continue.");
+          return;
+        }
+        pendingSignIn = { username: username };
+        refreshToken = null;
+        sessionStorage.removeItem("aggavant_refresh_token");
+        sessionStorage.setItem(authModeKey, "srp");
+        var result = await cognitoAuth.signIn({ username: username, password: password });
+        await handleCognitoSignInResult(result);
+        return;
+      }
+
+      var challengeResponse;
+      var options;
+      if (pendingSignIn.signInStep === "CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED") {
+        challengeResponse = form.elements.newPassword.value;
+        var userAttributes = {};
+        pendingSignIn.missingAttributes.forEach(function (attribute, index) {
+          var input = form.querySelector('[data-required-attribute="' + attribute.replace(/"/g, '\\"') + '"]');
+          if (input) userAttributes[attribute] = input.value.trim();
+        });
+        options = { userAttributes: userAttributes };
+      } else {
+        challengeResponse = form.elements.challengeResponse.value;
+      }
+      var challengeResult = await cognitoAuth.confirmSignIn({
+        challengeResponse: challengeResponse,
+        options: options
+      });
+      await handleCognitoSignInResult(challengeResult);
+    } catch (error) {
+      console.error("Cognito sign-in failed:", error && error.name ? error.name : "UnknownError");
+      var challenge = pendingSignIn && pendingSignIn.signInStep ? pendingSignIn : null;
+      if (!challenge) {
+        try {
+          await clearSession();
+        } catch (clearError) {
+          console.error("Could not clear the failed Cognito sign-in session:",
+            clearError && clearError.name ? clearError.name : "UnknownError");
+        }
+      }
+      renderSignIn(signInErrorMessage(error), challenge);
+    }
+  }
+
+  async function handleCognitoSignInResult(result) {
+    if (result.isSignedIn) {
+      pendingSignIn = null;
+      await refreshAccessToken();
+      await startAuthenticatedSession();
+      return;
+    }
+
+    var nextStep = result.nextStep || {};
+    pendingSignIn = {
+      username: pendingSignIn.username,
+      signInStep: nextStep.signInStep,
+      nextStep: nextStep,
+      missingAttributes: nextStep.missingAttributes || []
+    };
+    var supportedFields = signInChallengeFields(pendingSignIn);
+    var message = supportedFields
+      ? ""
+      : "This account needs an additional Cognito step. Continue with Cognito sign-in.";
+    renderSignIn(message, pendingSignIn);
+  }
+
+  function applyCognitoSession(session) {
+    var tokens = session && session.tokens;
+    if (!tokens || !tokens.accessToken || !Number.isFinite(Number(tokens.accessToken.payload.exp))) {
+      throw new Error("Cognito did not return a valid sign-in session.");
+    }
+    accessToken = tokens.accessToken.toString();
+    idToken = tokens.idToken ? tokens.idToken.toString() : null;
+    refreshToken = null;
+    tokenExpiresAt = Number(tokens.accessToken.payload.exp) * 1000;
+    sessionStorage.setItem(authModeKey, "srp");
   }
 
   async function exchangeAuthorizationCode(code) {
@@ -149,9 +360,16 @@
     refreshToken = tokens.refresh_token || refreshToken;
     tokenExpiresAt = Date.now() + Number(tokens.expires_in || 3600) * 1000;
     sessionStorage.setItem("aggavant_refresh_token", refreshToken || "");
+    sessionStorage.setItem(authModeKey, "oauth");
   }
 
   async function refreshAccessToken() {
+    if (sessionStorage.getItem(authModeKey) === "srp") {
+      var session = await cognitoAuth.fetchAuthSession({ forceRefresh: Boolean(accessToken) });
+      applyCognitoSession(session);
+      return;
+    }
+
     if (!refreshToken) {
       refreshToken = sessionStorage.getItem("aggavant_refresh_token");
     }
@@ -170,21 +388,29 @@
     });
     var tokens = await response.json();
     if (!response.ok || !tokens.access_token) {
-      clearSession();
+      await clearSession();
       throw new Error("Your session expired. Please sign in again.");
     }
     setTokens(tokens);
   }
 
-  function clearSession() {
+  async function clearSession() {
+    if (sessionStorage.getItem(authModeKey) === "srp") {
+      await cognitoAuth.signOut();
+    }
     accessToken = null;
     idToken = null;
     refreshToken = null;
     tokenExpiresAt = 0;
+    pendingSignIn = null;
     sessionStorage.removeItem("aggavant_refresh_token");
+    sessionStorage.removeItem(authModeKey);
     sessionStorage.removeItem(verifierKey);
     sessionStorage.removeItem(stateKey);
-    if (refreshTimer) window.clearInterval(refreshTimer);
+    if (refreshTimer) {
+      window.clearInterval(refreshTimer);
+      refreshTimer = null;
+    }
     updateNavigation();
     document.getElementById("profile-name").textContent = "Sign in";
     document.getElementById("profile-role").textContent = "";
@@ -215,7 +441,12 @@
         await refreshAccessToken();
         return apiRequest(path, method, body, false);
       } catch (error) {
-        clearSession();
+        try {
+          await clearSession();
+        } catch (clearError) {
+          console.error("Could not clear the expired Cognito session:",
+            clearError && clearError.name ? clearError.name : "UnknownError");
+        }
         renderSignIn("Your session expired. Please sign in again.");
         throw error;
       }
@@ -1829,8 +2060,13 @@
     }
   }
 
-  function signOut() {
-    clearSession();
+  async function signOut() {
+    var authMode = sessionStorage.getItem(authModeKey);
+    await clearSession();
+    if (authMode === "srp") {
+      window.location.assign(redirectUri());
+      return;
+    }
     var logout = new URL("/logout", config.hostedUiDomain);
     logout.search = new URLSearchParams({
       client_id: config.userPoolClientId,
@@ -1839,7 +2075,22 @@
     window.location.assign(logout.toString());
   }
 
+  async function startAuthenticatedSession() {
+    isSuperAdmin = tokenIsSuperAdmin(accessToken);
+    isDealer = tokenGroups(accessToken).indexOf("Dealer") !== -1;
+    var profile = userProfile(idToken || accessToken);
+    document.getElementById("profile-avatar").textContent = profile.initials;
+    document.getElementById("profile-name").textContent = profile.displayName;
+    document.getElementById("profile-role").textContent = tokenRoleLabel(accessToken) + " · Sign out";
+    document.getElementById("profile-role").hidden = false;
+    updateNavigation();
+
+    await loadReadings();
+    refreshTimer = window.setInterval(loadReadings, 10000);
+  }
+
   async function start() {
+    cognitoAuth.configure(config);
     companySelect.replaceChildren();
     updateNavigation();
     document.getElementById("profile-name").textContent = "Sign in";
@@ -1871,7 +2122,9 @@
       if (accessToken || refreshToken) {
         signOut();
       } else {
-        beginSignIn();
+        renderSignIn();
+        var emailInput = document.getElementById("sign-in-email");
+        if (emailInput) emailInput.focus();
       }
     });
     document.getElementById("menu-button").addEventListener("click", function () {
@@ -2003,8 +2256,21 @@
         await exchangeAuthorizationCode(code);
       } catch (error) {
         console.error("Sign-in failed:", error);
-        clearSession();
+        await clearSession();
         renderSignIn(error.message);
+        return;
+      }
+    } else if (sessionStorage.getItem(authModeKey) === "srp") {
+      try {
+        await refreshAccessToken();
+      } catch (error) {
+        try {
+          await clearSession();
+        } catch (clearError) {
+          console.error("Could not clear the expired Cognito session:",
+            clearError && clearError.name ? clearError.name : "UnknownError");
+        }
+        renderSignIn("Your session expired. Please sign in again.");
         return;
       }
     } else {
@@ -2019,21 +2285,16 @@
     try {
       if (!accessToken) await refreshAccessToken();
     } catch (error) {
-      clearSession();
+      try {
+        await clearSession();
+      } catch (clearError) {
+        console.error("Could not clear the expired Cognito session:",
+          clearError && clearError.name ? clearError.name : "UnknownError");
+      }
       renderSignIn(error.message);
       return;
     }
-    isSuperAdmin = tokenIsSuperAdmin(accessToken);
-    isDealer = tokenGroups(accessToken).indexOf("Dealer") !== -1;
-    var profile = userProfile(idToken || accessToken);
-    document.getElementById("profile-avatar").textContent = profile.initials;
-    document.getElementById("profile-name").textContent = profile.displayName;
-    document.getElementById("profile-role").textContent = tokenRoleLabel(accessToken) + " · Sign out";
-    document.getElementById("profile-role").hidden = false;
-    updateNavigation();
-
-    await loadReadings();
-    refreshTimer = window.setInterval(loadReadings, 10000);
+    await startAuthenticatedSession();
   }
 
   window.startAggavantProductionApp = start;

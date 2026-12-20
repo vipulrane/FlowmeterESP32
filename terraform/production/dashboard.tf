@@ -53,7 +53,7 @@ resource "aws_cloudfront_response_headers_policy" "security" {
 
   security_headers_config {
     content_security_policy {
-      content_security_policy = "default-src 'self'; connect-src 'self' https://*.execute-api.${var.aws_region}.amazonaws.com https://*.auth.${var.aws_region}.amazoncognito.com; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'"
+      content_security_policy = "default-src 'self'; connect-src 'self' https://*.execute-api.${var.aws_region}.amazonaws.com https://*.auth.${var.aws_region}.amazoncognito.com https://cognito-idp.${var.aws_region}.amazonaws.com; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'"
       override                = true
     }
     content_type_options {
@@ -125,6 +125,7 @@ resource "aws_s3_object" "dashboard_config" {
   content = templatefile("${path.module}/dashboard-config.js.tftpl", {
     api_url          = aws_apigatewayv2_api.http.api_endpoint
     client_id        = aws_cognito_user_pool_client.dashboard.id
+    user_pool_id     = aws_cognito_user_pool.users.id
     hosted_ui_domain = "https://${aws_cognito_user_pool_domain.dashboard.domain}.auth.${var.aws_region}.amazoncognito.com"
   })
 }
