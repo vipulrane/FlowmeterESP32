@@ -185,6 +185,12 @@
     sessionStorage.removeItem(verifierKey);
     sessionStorage.removeItem(stateKey);
     if (refreshTimer) window.clearInterval(refreshTimer);
+    updateNavigation();
+    document.getElementById("profile-name").textContent = "Sign in";
+    document.getElementById("profile-role").textContent = "";
+    document.getElementById("profile-role").hidden = true;
+    document.querySelector(".live-status").innerHTML = "<i></i>Sign in required";
+    document.getElementById("notification-button").hidden = true;
   }
 
   async function apiRequest(path, method, body, retry) {
@@ -272,14 +278,18 @@
   }
 
   function updateNavigation() {
+    var authenticated = Boolean(accessToken);
+    companySelect.disabled = !authenticated;
+    document.getElementById("menu-button").disabled = !authenticated;
+    document.getElementById("notification-button").disabled = !authenticated;
     document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
       var page = item.dataset.page;
       var isAdminPage = ["devices", "users", "settings"].indexOf(page) !== -1;
       var allowed = page === "users" ? canManageCompanyUsers() : isSuperAdmin;
-      item.hidden = isAdminPage && !allowed;
-      item.disabled = isAdminPage && !allowed;
+      item.hidden = authenticated && isAdminPage && !allowed;
+      item.disabled = !authenticated || (isAdminPage && !allowed);
     });
-    if (activePage === "users" && !canManageCompanyUsers()) {
+    if (!authenticated || (activePage === "users" && !canManageCompanyUsers())) {
       activePage = "dashboard";
     }
   }
@@ -1831,6 +1841,7 @@
 
   async function start() {
     companySelect.replaceChildren();
+    updateNavigation();
     document.getElementById("profile-name").textContent = "Sign in";
     document.getElementById("profile-role").textContent = "";
     document.getElementById("profile-role").hidden = true;

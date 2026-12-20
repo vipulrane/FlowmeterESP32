@@ -51,7 +51,7 @@ button { cursor: pointer; }
   transition: background .16s ease;
   white-space: nowrap;
 }
-.nav-item:hover { background: rgba(255,255,255,.1); }
+.nav-item:hover:not(:disabled) { background: rgba(255,255,255,.1); }
 .nav-item.active { background: linear-gradient(100deg, #0879f4, #0565d5); box-shadow: 0 4px 14px rgba(0, 94, 210, .2); }
 .nav-icon { align-items: center; display: inline-flex; font-size: 17px; height: 19px; justify-content: center; width: 19px; }
 .sidebar-promo {
@@ -442,6 +442,7 @@ button { cursor: pointer; }
 .production-note { font-size: 12px; margin-top: 12px; }
 .nav-item:disabled { cursor: not-allowed; opacity: .48; }
 .nav-item[hidden] { display: none; }
+.icon-button:disabled, .tenant-select select:disabled { cursor: not-allowed; opacity: .5; }
 .refresh-summary { color: var(--muted); font-size: 11px; }
 .device-overview { margin-top: 11px; }
 .device-overview .panel-heading { flex-wrap: wrap; gap: 8px; }
