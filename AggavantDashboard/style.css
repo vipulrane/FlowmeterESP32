@@ -363,9 +363,10 @@ button { cursor: pointer; }
 .form-field label { color: #526785; font-size: 9px; font-weight: 600; }
 .form-field input, .form-field select { background: white; border: 1px solid #dfe7f2; border-radius: 6px; color: #263d66; font-size: 10px; height: 31px; padding: 0 9px; width: 100%; }
 .form-panel .button { min-height: 30px; }
-.organization-management-panel { min-width: 0; overflow: hidden; }
+.organization-management-panel { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .organization-create-form { border-bottom: 1px solid #e8edf5; }
-.company-logo-form { grid-column: auto; }
+.company-logo-form { display: flex; flex: 1; flex-direction: column; grid-column: auto; }
+.company-logo-form > .button { align-self: flex-start; margin-top: auto; }
 .company-logo-help { color: #7182a2; display: block; font-size: 10px; margin: 0 0 8px; }
 .company-logo-file-picker { align-items: center; background: #fff; border: 1px solid #dfe7f2; border-radius: 6px; display: flex; height: 35px; overflow: hidden; padding: 0 9px; position: relative; width: 100%; }
 .company-logo-file-picker:focus-within { outline: 2px solid #87b8f5; outline-offset: 2px; }
