@@ -47,6 +47,31 @@ static bool publishStatus(const char *payload)
     return client.publish(topic.c_str(), payload);
 }
 
+static void publishParameterStatus(
+    const char *requestId, bool success, bool configurationRead, const char *error = nullptr)
+{
+    JsonDocument response;
+    if (requestId != nullptr && requestId[0] != '\0')
+    {
+        response["requestId"] = requestId;
+    }
+    response["success"] = success;
+    response["configuration_read"] = configurationRead;
+    if (error != nullptr)
+    {
+        response["error"] = error;
+    }
+    response["flow_unit"] = flowData.flowUnit;
+    response["volume_unit"] = flowData.volumeUnit;
+    response["damping"] = flowData.damping;
+    response["min_flow_rate"] = flowData.flowRateRangeHigh;
+    response["max_flow_rate"] = flowData.flowRateRangeLow;
+
+    char payload[384];
+    serializeJson(response, payload, sizeof(payload));
+    publishStatus(payload);
+}
+
 static String dynamoSummaryTopic()
 {
     const String source = AWS_IOT_SUMMARY_TOPIC;
@@ -135,6 +160,22 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
         }
     }
 
+    const char *requestId = doc["requestId"] | "";
+    if (doc.containsKey("read_parameters"))
+    {
+        if (!doc["read_parameters"].is<bool>() || !doc["read_parameters"].as<bool>())
+        {
+            publishParameterStatus(requestId, false, false, "Invalid parameter read request");
+            return;
+        }
+        bool readSucceeded = readConfigRegisters();
+        updateFlowmeterData();
+        publishParameterStatus(
+            requestId, readSucceeded, readSucceeded,
+            readSucceeded ? nullptr : "Could not read all Modbus configuration registers");
+        return;
+    }
+
     const bool hasStoreInDynamo = doc.containsKey("storeInDynamo");
     const bool hasStoreInS3 = doc.containsKey("storeInS3");
     if (hasStoreInDynamo || hasStoreInS3)
@@ -219,25 +260,18 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
     ok = ok && rangeOk;
 
     delay(50);
-    readConfigRegisters();
+    bool configurationRead = readConfigRegisters();
     updateFlowmeterData();
 
     if (ok)
     {
         Serial.println("Configuration updated successfully!");
-        char response[256];
-        snprintf(response, sizeof(response),
-                 "{\"success\":true,\"flow_unit\":%u,\"volume_unit\":%u,\"damping\":%u,"
-                 "\"min_flow_rate\":%u,\"max_flow_rate\":%u,\"flow_range_high\":%u,\"flow_range_low\":%u}",
-                 flowData.flowUnit, flowData.volumeUnit, flowData.damping,
-                 flowData.flowRateRangeHigh, flowData.flowRateRangeLow,
-                 flowData.flowRateRangeHigh, flowData.flowRateRangeLow);
-        publishStatus(response);
+        publishParameterStatus(requestId, true, configurationRead);
     }
     else
     {
         Serial.println("âŒ Modbus write failed");
-        publishStatus("{\"success\":false,\"error\":\"Modbus write failed\"}");
+        publishParameterStatus(requestId, false, configurationRead, "Modbus write failed");
     }
     Serial.println("====================================");
 }

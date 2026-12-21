@@ -59,6 +59,11 @@ resource "aws_iam_role_policy" "api_data" {
         ]
       },
       {
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = aws_dynamodb_table.device_parameter_commands.arn
+      },
+      {
         Effect = "Allow"
         Action = [
           "cognito-idp:AdminAddUserToGroup",
@@ -98,15 +103,16 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = {
-      DEVICES_TABLE     = aws_dynamodb_table.devices.name
-      MEMBERSHIPS_TABLE = aws_dynamodb_table.memberships.name
-      TELEMETRY_TABLE   = aws_dynamodb_table.summaries.name
-      ALARMS_TABLE      = aws_dynamodb_table.alarms.name
-      COMPANIES_TABLE   = aws_dynamodb_table.companies.name
-      PREFERENCES_TABLE = aws_dynamodb_table.preferences.name
-      USER_POOL_ID      = aws_cognito_user_pool.users.id
-      IOT_ENDPOINT      = data.aws_iot_endpoint.data.endpoint_address
-      DASHBOARD_BUCKET  = aws_s3_bucket.dashboard.id
+      DEVICES_TABLE                   = aws_dynamodb_table.devices.name
+      MEMBERSHIPS_TABLE               = aws_dynamodb_table.memberships.name
+      TELEMETRY_TABLE                 = aws_dynamodb_table.summaries.name
+      ALARMS_TABLE                    = aws_dynamodb_table.alarms.name
+      DEVICE_PARAMETER_COMMANDS_TABLE = aws_dynamodb_table.device_parameter_commands.name
+      COMPANIES_TABLE                 = aws_dynamodb_table.companies.name
+      PREFERENCES_TABLE               = aws_dynamodb_table.preferences.name
+      USER_POOL_ID                    = aws_cognito_user_pool.users.id
+      IOT_ENDPOINT                    = data.aws_iot_endpoint.data.endpoint_address
+      DASHBOARD_BUCKET                = aws_s3_bucket.dashboard.id
     }
   }
 
@@ -167,6 +173,30 @@ resource "aws_apigatewayv2_route" "companies" {
 resource "aws_apigatewayv2_route" "latest" {
   api_id             = aws_apigatewayv2_api.http.id
   route_key          = "GET /v1/devices/{deviceId}/latest"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "device_parameter_write" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "POST /v1/devices/{deviceId}/configuration"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "device_parameter_read" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "POST /v1/devices/{deviceId}/configuration/read"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "device_parameter_command_status" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/devices/{deviceId}/configuration/commands/{requestId}"
   target             = "integrations/${aws_apigatewayv2_integration.api.id}"
   authorization_type = "JWT"
   authorizer_id      = aws_apigatewayv2_authorizer.cognito.id

@@ -30,6 +30,21 @@
   var isSuperAdmin = false;
   var isDealer = false;
   var companyRoles = new Map();
+  var deviceParameterStates = new Map();
+  var parameterUnitCategories = {
+    "Volumetric Flow (Per Second)": [2, 5],
+    "Volumetric Flow (Per Minute)": [1, 4],
+    "Volumetric Flow (Per Hour)": [0, 3],
+    "Mass Flow Rate": [6, 7, 8, 9, 10, 11]
+  };
+  var parameterFlowUnits = [
+    "L/h", "L/min", "L/s", "m³/h", "m³/min", "m³/s",
+    "kg/h", "kg/min", "kg/s", "t/h", "t/min", "t/s"
+  ];
+  var parameterVolumeUnits = [
+    "0.001 L", "0.01 L", "0.1 L", "1 L", "0.001 m³",
+    "0.01 m³", "0.1 m³", "1 m³", "1 kg", "1 t"
+  ];
   var adminCompanies = null;
   var adminDevices = [];
   var adminUsers = [];
@@ -403,6 +418,10 @@
     refreshToken = null;
     tokenExpiresAt = 0;
     pendingSignIn = null;
+    deviceParameterStates.forEach(function (state) {
+      if (state.pollTimer) window.clearTimeout(state.pollTimer);
+    });
+    deviceParameterStates.clear();
     sessionStorage.removeItem("aggavant_refresh_token");
     sessionStorage.removeItem(authModeKey);
     sessionStorage.removeItem(verifierKey);
@@ -822,6 +841,204 @@
     return devices.filter(function (device) {
       return String(device.companyId || "") === companySelect.value;
     });
+  }
+
+  function deviceParameterState(deviceId) {
+    if (!deviceParameterStates.has(deviceId)) {
+      deviceParameterStates.set(deviceId, {
+        values: null,
+        status: "unread",
+        message: "",
+        operation: "",
+        requestId: "",
+        busy: false,
+        pollAttempts: 0,
+        pollTimer: null
+      });
+    }
+    return deviceParameterStates.get(deviceId);
+  }
+
+  function parameterCategoryFor(flowUnit) {
+    return Object.keys(parameterUnitCategories).find(function (category) {
+      return parameterUnitCategories[category].indexOf(Number(flowUnit)) !== -1;
+    }) || Object.keys(parameterUnitCategories)[0];
+  }
+
+  function parameterUnitOptions(category, selectedCode) {
+    return parameterUnitCategories[category].map(function (code) {
+      return '<option value="' + code + '"' +
+        (Number(selectedCode) === code ? " selected" : "") + ">" +
+        code + ": " + escapeHtml(parameterFlowUnits[code]) + " [Code " + code + "]</option>";
+    }).join("");
+  }
+
+  function canWriteDeviceParameters(device) {
+    return isSuperAdmin ||
+      (isDealer && companyRoles.get(String(device.companyId || "")) === "Dealer");
+  }
+
+  function renderDeviceParameterPanel(device) {
+    if (!device) {
+      return '<article class="panel parameter-panel"><div class="panel-heading">' +
+        '<div class="panel-title">Flowmeter Registers</div></div>' +
+        '<div class="parameter-body"><p class="parameter-help">Select a flowmeter to view its registers.</p></div></article>';
+    }
+
+    var deviceId = String(device.deviceId || "");
+    var state = deviceParameterState(deviceId);
+    var values = state.values;
+    var canWrite = canWriteDeviceParameters(device);
+    var flowUnit = values ? Number(values.flowUnit) : 2;
+    var selectedCategory = parameterCategoryFor(flowUnit);
+    var isBusy = state.busy;
+    var feedbackClass = state.status === "failed" || state.status === "timeout"
+      ? "error" : state.status === "succeeded" ? "success" : "";
+    var feedback = state.status === "unread"
+      ? "Read the current registers from the device before writing."
+      : state.status === "pending"
+        ? "Waiting for the device to acknowledge the " + state.operation + " request…"
+        : state.status === "succeeded"
+          ? state.operation === "write" && !state.configurationRead
+            ? "FC16 write confirmed; register read-back was unavailable."
+            : state.operation === "write" ? "Registers saved on the flowmeter (FC16 confirmed)."
+              : "Current registers read from the flowmeter."
+          : state.message;
+    var controlsDisabled = !canWrite || !values || isBusy;
+
+    return [
+      '<article class="panel parameter-panel"><div class="panel-heading"><div class="panel-title">',
+      '<span class="heading-icon">⚙</span>Flowmeter Registers</div>',
+      '<span class="parameter-device-name">', escapeHtml(device.name || deviceId), "</span></div>",
+      '<div class="parameter-body"><p class="parameter-help">Device ID: ',
+      escapeHtml(deviceId), " · Register settings are read from the selected meter.</p>",
+      '<form id="device-parameters-form" class="parameter-form">',
+      '<div class="parameter-grid">',
+      '<label>Unit category<select id="parameter-unit-category" class="filter-select" ',
+      controlsDisabled ? " disabled" : "", ">",
+      Object.keys(parameterUnitCategories).map(function (category) {
+        return '<option value="' + escapeHtml(category) + '"' +
+          (category === selectedCategory ? " selected" : "") + ">" +
+          escapeHtml(category) + "</option>";
+      }).join(""),
+      "</select></label>",
+      '<label>Flow unit (Reg 24)<select id="parameter-flow-unit" class="filter-select" ',
+      controlsDisabled ? " disabled" : "", ">",
+      parameterUnitOptions(selectedCategory, flowUnit), "</select></label>",
+      '<label>Totalizer volume unit (Reg 25)<select id="parameter-volume-unit" class="filter-select" ',
+      controlsDisabled ? " disabled" : "", ">",
+      parameterVolumeUnits.map(function (unit, index) {
+        return '<option value="' + index + '"' +
+          (values && Number(values.volumeUnit) === index ? " selected" : "") + ">" +
+          index + ": " + escapeHtml(unit) + "</option>";
+      }).join(""),
+      "</select></label>",
+      '<label>Damping (Reg 26) · <span id="parameter-damping-display">',
+      values ? escapeHtml(String(values.damping)) : "—",
+      '</span> s<input id="parameter-damping" type="range" min="0" max="100" step="1" value="',
+      values ? escapeHtml(String(values.damping)) : "0", '"', controlsDisabled ? " disabled" : "", "></label>",
+      '<label>Min flow (Reg 22)<input id="parameter-min-flow" type="number" min="0" max="65535" step="1" required value="',
+      values ? escapeHtml(String(values.minFlow)) : "", '"', controlsDisabled ? " disabled" : "",
+      values ? "" : " readonly", "></label>",
+      '<label>Max flow (Reg 23)<input id="parameter-max-flow" type="number" min="0" max="65535" step="1" required value="',
+      values ? escapeHtml(String(values.maxFlow)) : "", '"', controlsDisabled ? " disabled" : "",
+      values ? "" : " readonly", "></label></div>",
+      '<p class="parameter-feedback ', feedbackClass, '" role="status" aria-live="polite">',
+      escapeHtml(feedback), "</p>",
+      '<div class="parameter-actions"><button type="button" class="button small" data-parameter-action="read"',
+      isBusy ? " disabled" : "", ">Read parameters</button>",
+      canWrite ? '<button type="submit" class="button small primary"' +
+        (controlsDisabled ? " disabled" : "") + ">Write FC16</button>" :
+        '<span class="parameter-read-only">View-only access</span>',
+      "</div>",
+      "</form></div></article>"
+    ].join("");
+  }
+
+  function renderParameterPanel(device) {
+    return renderDeviceParameterPanel(device);
+  }
+
+  function updateParameterValuesFromResponse(state, response) {
+    var fields = [
+      response.flow_unit, response.volume_unit, response.damping,
+      response.min_flow_rate, response.max_flow_rate
+    ];
+    if (!fields.every(function (value) {
+      return typeof value === "number" && Number.isFinite(value);
+    })) return;
+    var values = {
+      flowUnit: response.flow_unit,
+      volumeUnit: response.volume_unit,
+      damping: response.damping,
+      minFlow: response.min_flow_rate,
+      maxFlow: response.max_flow_rate
+    };
+    state.values = values;
+  }
+
+  function scheduleParameterStatusPoll(deviceId, state) {
+    if (state.pollAttempts >= 10) {
+      state.busy = false;
+      state.status = "timeout";
+      state.message = "No device acknowledgement was received. Check that the meter is online and try again.";
+      if (activePage === "dashboard") renderDashboard();
+      return;
+    }
+    state.pollTimer = window.setTimeout(async function () {
+      state.pollAttempts += 1;
+      try {
+        var response = await apiRequest(
+          "/v1/devices/" + encodeURIComponent(deviceId) +
+            "/configuration/commands/" + encodeURIComponent(state.requestId));
+        if (response.status === "pending") {
+          scheduleParameterStatusPoll(deviceId, state);
+          return;
+        }
+        state.busy = false;
+        state.status = response.status === "succeeded" ? "succeeded" : "failed";
+        state.configurationRead = response.configuration_read === true;
+        state.message = response.error || "The device rejected the register request.";
+        if (state.status === "succeeded" &&
+            (state.operation === "read" || state.configurationRead)) {
+          updateParameterValuesFromResponse(state, response);
+        }
+      } catch (error) {
+        state.busy = false;
+        state.status = "failed";
+        state.message = "Could not check the device acknowledgement: " + error.message;
+      }
+      if (activePage === "dashboard") renderDashboard();
+    }, 1500);
+  }
+
+  async function requestDeviceParameters(deviceId, operation, values) {
+    var state = deviceParameterState(deviceId);
+    if (state.busy) return;
+    state.busy = true;
+    state.operation = operation;
+    state.status = "pending";
+    state.message = "";
+    state.requestId = "";
+    state.pollAttempts = 0;
+    state.configurationRead = false;
+    if (values) state.values = values;
+    if (activePage === "dashboard") renderDashboard();
+    try {
+      var endpoint = "/v1/devices/" + encodeURIComponent(deviceId) + "/configuration";
+      var response = await apiRequest(
+        operation === "read" ? endpoint + "/read" : endpoint,
+        "POST",
+        operation === "read" ? undefined : values);
+      state.requestId = response.requestId;
+      if (!state.requestId) throw new Error("The service did not return a command ID.");
+      scheduleParameterStatusPoll(deviceId, state);
+    } catch (error) {
+      state.busy = false;
+      state.status = "failed";
+      state.message = "Could not send the register request: " + error.message;
+      if (activePage === "dashboard") renderDashboard();
+    }
   }
 
   function displayFlowRate(reading) {
@@ -1497,6 +1714,7 @@
       '<div class="legend"><span><i></i>Current flow</span></div>',
       '<div class="chart-wrap">', trendDevice ? liveTrend(trendDevice) :
         '<div class="empty-state">No flowmeters are assigned to your account.</div>', "</div></article>",
+      renderParameterPanel(trendDevice),
       '<article class="panel status-panel"><div class="panel-heading"><div class="panel-title">',
       '<span class="heading-icon"><svg viewBox="0 0 24 24" aria-hidden="true">' +
       '<path d="M4 20V4m0 16h16M7 15l4-4 3 2 5-7"/></svg></span>Flowmeter Status</div></div>',
@@ -2377,10 +2595,13 @@
       var target = event.target.closest(
         "#refresh-button, [data-device-view], #load-history-button, #export-history-button, #print-report-button, " +
         "[data-edit-device], [data-device-state], [data-storage-toggle], [data-cancel-device], " +
-        "[data-edit-preferred-username], [data-cancel-preferred-username], [data-refresh-admin-users]");
+        "[data-edit-preferred-username], [data-cancel-preferred-username], [data-refresh-admin-users], " +
+        "[data-parameter-action]");
       if (!target) return;
       if (target.id === "refresh-button") {
         loadReadings();
+      } else if (target.getAttribute("data-parameter-action") === "read") {
+        requestDeviceParameters(selectedTrendDeviceId, "read");
       } else if (target.id === "load-history-button") {
         loadHistory();
       } else if (target.id === "export-history-button") {
@@ -2427,7 +2648,30 @@
     });
     app.addEventListener("submit", function (event) {
       var form = event.target;
-      if (form.matches("[data-admin-form]")) {
+      if (form.id === "device-parameters-form") {
+        event.preventDefault();
+        var state = deviceParameterState(selectedTrendDeviceId);
+        var values = {
+          flowUnit: Number(document.getElementById("parameter-flow-unit").value),
+          volumeUnit: Number(document.getElementById("parameter-volume-unit").value),
+          damping: Number(document.getElementById("parameter-damping").value),
+          minFlow: Number(document.getElementById("parameter-min-flow").value),
+          maxFlow: Number(document.getElementById("parameter-max-flow").value)
+        };
+        if (values.minFlow > values.maxFlow) {
+          state.status = "failed";
+          state.message = "Minimum flow must be less than or equal to maximum flow.";
+          renderDashboard();
+          return;
+        }
+        requestDeviceParameters(selectedTrendDeviceId, "write", {
+          flowUnit: values.flowUnit,
+          volumeUnit: values.volumeUnit,
+          damping: values.damping,
+          minFlow: values.minFlow,
+          maxFlow: values.maxFlow
+        });
+      } else if (form.matches("[data-admin-form]")) {
         event.preventDefault();
         handleAdminFormSubmission(form);
       } else if (form.matches("[data-user-form]")) {
@@ -2436,12 +2680,45 @@
       }
     });
     app.addEventListener("input", function (event) {
-      if (event.target.id !== "device-search") return;
-      deviceSearch = event.target.value;
-      renderDeviceList();
+      if (event.target.id === "device-search") {
+        deviceSearch = event.target.value;
+        renderDeviceList();
+        return;
+      }
+      var parameterField = {
+        "parameter-damping": "damping",
+        "parameter-min-flow": "minFlow",
+        "parameter-max-flow": "maxFlow"
+      }[event.target.id];
+      if (parameterField) {
+        var state = deviceParameterState(selectedTrendDeviceId);
+        if (state.values) {
+          state.values[parameterField] = event.target.value === ""
+            ? "" : Number(event.target.value);
+        }
+        if (event.target.id === "parameter-damping") {
+          var dampingDisplay = document.getElementById("parameter-damping-display");
+          if (dampingDisplay) dampingDisplay.textContent = event.target.value;
+        }
+      }
     });
     app.addEventListener("change", function (event) {
-      if (event.target.id === "user-role-input") {
+      if (event.target.id === "parameter-unit-category") {
+        var parameterState = deviceParameterState(selectedTrendDeviceId);
+        if (!parameterState.values) return;
+        var flowUnitSelect = document.getElementById("parameter-flow-unit");
+        var availableUnits = parameterUnitCategories[event.target.value];
+        var selectedUnit = availableUnits.indexOf(parameterState.values.flowUnit) !== -1
+          ? parameterState.values.flowUnit : availableUnits[0];
+        flowUnitSelect.innerHTML = parameterUnitOptions(event.target.value, selectedUnit);
+        parameterState.values.flowUnit = selectedUnit;
+      } else if (event.target.id === "parameter-flow-unit") {
+        var flowState = deviceParameterState(selectedTrendDeviceId);
+        if (flowState.values) flowState.values.flowUnit = Number(event.target.value);
+      } else if (event.target.id === "parameter-volume-unit") {
+        var volumeState = deviceParameterState(selectedTrendDeviceId);
+        if (volumeState.values) volumeState.values.volumeUnit = Number(event.target.value);
+      } else if (event.target.id === "user-role-input") {
         var assignmentPanel = document.getElementById("user-device-assignment");
         if (assignmentPanel) assignmentPanel.hidden = event.target.value === "Dealer";
       } else if (event.target.matches(".inline-user-form select[name='role']")) {

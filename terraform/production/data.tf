@@ -58,6 +58,36 @@ resource "aws_dynamodb_table" "alarms" {
   }
 }
 
+resource "aws_dynamodb_table" "device_parameter_commands" {
+  name         = "${var.project_name}-device-parameter-commands-${var.environment}"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "deviceId"
+  range_key    = "requestId"
+
+  attribute {
+    name = "deviceId"
+    type = "S"
+  }
+
+  attribute {
+    name = "requestId"
+    type = "S"
+  }
+
+  ttl {
+    attribute_name = "expiresAt"
+    enabled        = true
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  server_side_encryption {
+    enabled = false
+  }
+}
+
 resource "aws_dynamodb_table" "devices" {
   name         = "${var.project_name}-devices-${var.environment}"
   billing_mode = "PAY_PER_REQUEST"

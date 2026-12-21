@@ -1,12 +1,13 @@
 locals {
-  summary_rule_name         = replace("${var.project_name}_summary_${var.environment}", "-", "_")
-  dynamo_rule_name          = replace("${var.project_name}_summary_dynamo_${var.environment}", "-", "_")
-  alarm_rule_name           = replace("${var.project_name}_alarm_${var.environment}", "-", "_")
-  iot_rule_name_prefix      = replace(var.project_name, "-", "_")
-  basic_ingest_topic        = "$aws/rules/${local.summary_rule_name}/${var.mqtt_summary_topic}"
-  basic_ingest_dynamo_topic = "$aws/rules/${local.dynamo_rule_name}/${var.mqtt_summary_topic}"
-  basic_ingest_alarm_topic  = "$aws/rules/${local.alarm_rule_name}/esp32/flowmeter/alarm"
-  legacy_telemetry_topic    = "esp32/flowmeter/data"
+  summary_rule_name           = replace("${var.project_name}_summary_${var.environment}", "-", "_")
+  dynamo_rule_name            = replace("${var.project_name}_summary_dynamo_${var.environment}", "-", "_")
+  alarm_rule_name             = replace("${var.project_name}_alarm_${var.environment}", "-", "_")
+  device_parameters_rule_name = replace("${var.project_name}_device_parameters_${var.environment}", "-", "_")
+  iot_rule_name_prefix        = replace(var.project_name, "-", "_")
+  basic_ingest_topic          = "$aws/rules/${local.summary_rule_name}/${var.mqtt_summary_topic}"
+  basic_ingest_dynamo_topic   = "$aws/rules/${local.dynamo_rule_name}/${var.mqtt_summary_topic}"
+  basic_ingest_alarm_topic    = "$aws/rules/${local.alarm_rule_name}/esp32/flowmeter/alarm"
+  legacy_telemetry_topic      = "esp32/flowmeter/data"
 }
 
 resource "aws_iam_role" "firehose" {
@@ -134,6 +135,7 @@ resource "aws_iam_role_policy" "iot_rule" {
         Resource = [
           aws_dynamodb_table.summaries.arn,
           aws_dynamodb_table.alarms.arn,
+          aws_dynamodb_table.device_parameter_commands.arn,
           aws_kinesis_firehose_delivery_stream.summaries.arn
         ]
       },
@@ -257,6 +259,31 @@ resource "aws_iot_topic_rule" "alarms" {
     role_arn = aws_iam_role.iot_rule.arn
     put_item {
       table_name = aws_dynamodb_table.alarms.name
+    }
+  }
+
+  error_action {
+    sqs {
+      role_arn   = aws_iam_role.iot_rule.arn
+      queue_url  = aws_sqs_queue.ingest_errors.url
+      use_base64 = false
+    }
+  }
+
+  depends_on = [aws_iam_role_policy.iot_rule]
+}
+
+resource "aws_iot_topic_rule" "device_parameter_status" {
+  name        = local.device_parameters_rule_name
+  description = "Store correlated flowmeter register read/write acknowledgements."
+  enabled     = true
+  sql_version = "2016-03-23"
+  sql         = "SELECT topic(4) AS deviceId, requestId, success, configuration_read, error, flow_unit, volume_unit, damping, min_flow_rate, max_flow_rate, (floor(timestamp() / 1000) + 604800) AS expiresAt FROM 'esp32/flowmeter/status/+' WHERE isUndefined(requestId) = false"
+
+  dynamodbv2 {
+    role_arn = aws_iam_role.iot_rule.arn
+    put_item {
+      table_name = aws_dynamodb_table.device_parameter_commands.name
     }
   }
 

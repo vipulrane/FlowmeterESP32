@@ -14,7 +14,7 @@
 void initModbus();
 
 /** Reads meter configuration registers (22-26: range, units, damping) into `fmData`. */
-void readConfigRegisters();
+bool readConfigRegisters();
 
 /** Writes flow unit (Reg 24), volume unit (Reg 25), and damping (Reg 26) via Modbus FC16. */
 bool writeConfiguration(uint16_t flowUnit, uint16_t volumeUnit, uint16_t damping);

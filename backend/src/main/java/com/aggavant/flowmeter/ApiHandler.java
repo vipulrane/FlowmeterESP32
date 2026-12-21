@@ -48,6 +48,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, APIGatewayV2HTTPResponse> {
@@ -71,6 +72,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private final String alarmsTable;
     private final String companiesTable;
     private final String preferencesTable;
+    private final String deviceParameterCommandsTable;
     private final String userPoolId;
     private final IotDataPlaneClient iotData;
     private final S3Client s3;
@@ -92,7 +94,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                         .region(Region.of(requiredEnv("AWS_REGION")))
                         .build(),
                 S3Client.create(),
-                requiredEnv("DASHBOARD_BUCKET"));
+                requiredEnv("DASHBOARD_BUCKET"),
+                requiredEnv("DEVICE_PARAMETER_COMMANDS_TABLE"));
     }
 
     ApiHandler(
@@ -147,6 +150,25 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             IotDataPlaneClient iotData,
             S3Client s3,
             String dashboardBucket) {
+        this(dynamo, cognito, devicesTable, membershipsTable, telemetryTable, alarmsTable,
+                companiesTable, preferencesTable, userPoolId, iotData, s3, dashboardBucket,
+                "device-parameter-commands");
+    }
+
+    ApiHandler(
+            DynamoDbClient dynamo,
+            CognitoIdentityProviderClient cognito,
+            String devicesTable,
+            String membershipsTable,
+            String telemetryTable,
+            String alarmsTable,
+            String companiesTable,
+            String preferencesTable,
+            String userPoolId,
+            IotDataPlaneClient iotData,
+            S3Client s3,
+            String dashboardBucket,
+            String deviceParameterCommandsTable) {
         this.dynamo = dynamo;
         this.cognito = cognito;
         this.devicesTable = devicesTable;
@@ -155,6 +177,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         this.alarmsTable = alarmsTable;
         this.companiesTable = companiesTable;
         this.preferencesTable = preferencesTable;
+        this.deviceParameterCommandsTable = deviceParameterCommandsTable;
         this.userPoolId = userPoolId;
         this.iotData = iotData;
         this.s3 = s3;
@@ -265,9 +288,28 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 if ("telemetry".equals(segments[4]) && "GET".equals(method)) {
                     return history(event, deviceId);
                 }
+                if ("configuration".equals(segments[4]) && "POST".equals(method)) {
+                    requireParameterWriteAccess(userId, deviceId, claims);
+                    return writeDeviceParameters(event, deviceId);
+                }
                 if ("alarms".equals(segments[4]) && "GET".equals(method)) {
                     return alarms(event, deviceId);
                 }
+            }
+            if (segments.length == 6 && "v1".equals(segments[1]) && "devices".equals(segments[2])
+                    && "configuration".equals(segments[4]) && "read".equals(segments[5])
+                    && "POST".equals(method)) {
+                String deviceId = requirePathId(segments[3], "Device ID");
+                requireDeviceAccess(userId, deviceId, claims);
+                return requestDeviceParameters(deviceId);
+            }
+            if (segments.length == 7 && "v1".equals(segments[1]) && "devices".equals(segments[2])
+                    && "configuration".equals(segments[4]) && "commands".equals(segments[5])
+                    && "GET".equals(method)) {
+                String deviceId = requirePathId(segments[3], "Device ID");
+                String requestId = requirePathId(segments[6], "Request ID");
+                requireDeviceAccess(userId, deviceId, claims);
+                return deviceParameterCommandStatus(deviceId, requestId);
             }
 
             return json(404, Map.of("error", "Route not found"));
@@ -289,6 +331,12 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             }
             return json(502, Map.of(
                     "error", "Storage settings were saved but could not be sent to the device; retry the toggle"));
+        } catch (DeviceParameterCommandException e) {
+            if (context != null) {
+                context.getLogger().log("Device parameter command delivery failed");
+            }
+            return json(502, Map.of(
+                    "error", "The flowmeter command could not be sent; check the device connection and retry"));
         } catch (RuntimeException e) {
             if (context != null) {
                 context.getLogger().log("Request failed: " + e.getClass().getSimpleName());
@@ -559,6 +607,94 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             throw new DeviceSettingsDeliveryException(e);
         } catch (RuntimeException e) {
             throw new DeviceSettingsDeliveryException(e);
+        }
+    }
+
+    private APIGatewayV2HTTPResponse requestDeviceParameters(String deviceId) {
+        String requestId = newParameterRequestId();
+        publishParameterCommand(deviceId, Map.of(
+                "requestId", requestId,
+                "read_parameters", true));
+        return json(202, Map.of("requestId", requestId, "status", "pending"));
+    }
+
+    private APIGatewayV2HTTPResponse writeDeviceParameters(
+            APIGatewayV2HTTPEvent event, String deviceId) {
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of("flowUnit", "volumeUnit", "damping", "minFlow", "maxFlow"));
+        int flowUnit = requiredInteger(body, "flowUnit", 0, 11);
+        int volumeUnit = requiredInteger(body, "volumeUnit", 0, 9);
+        int damping = requiredInteger(body, "damping", 0, 100);
+        int minFlow = requiredInteger(body, "minFlow", 0, 65535);
+        int maxFlow = requiredInteger(body, "maxFlow", 0, 65535);
+        if (minFlow > maxFlow) {
+            throw new BadRequestException("'minFlow' must be less than or equal to 'maxFlow'");
+        }
+
+        String requestId = newParameterRequestId();
+        publishParameterCommand(deviceId, Map.of(
+                "requestId", requestId,
+                "flow_unit", flowUnit,
+                "volume_unit", volumeUnit,
+                "damping", damping,
+                "min_flow_rate", minFlow,
+                "max_flow_rate", maxFlow));
+        return json(202, Map.of("requestId", requestId, "status", "pending"));
+    }
+
+    private APIGatewayV2HTTPResponse deviceParameterCommandStatus(String deviceId, String requestId) {
+        Map<String, AttributeValue> item = dynamo.getItem(GetItemRequest.builder()
+                .tableName(deviceParameterCommandsTable)
+                .key(Map.of(
+                        "deviceId", stringAttribute(deviceId),
+                        "requestId", stringAttribute(requestId)))
+                .consistentRead(true)
+                .build()).item();
+        if (item == null || item.isEmpty() || item.get("success") == null
+                || item.get("success").bool() == null) {
+            return json(202, Map.of("requestId", requestId, "status", "pending"));
+        }
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("requestId", requestId);
+        boolean success = item.get("success").bool();
+        result.put("status", success ? "succeeded" : "failed");
+        for (String field : Set.of(
+                "error", "configuration_read", "flow_unit", "volume_unit",
+                "damping", "min_flow_rate", "max_flow_rate")) {
+            if (item.containsKey(field)) result.put(field, toJavaValue(item.get(field)));
+        }
+        return json(200, result);
+    }
+
+    private void publishParameterCommand(String deviceId, Map<String, Object> command) {
+        if (iotData == null) throw new DeviceParameterCommandException();
+        try {
+            byte[] payload = JSON.writeValueAsBytes(command);
+            iotData.publish(PublishRequest.builder()
+                    .topic("esp32/flowmeter/settings/" + deviceId)
+                    .qos(1)
+                    .retain(false)
+                    .payload(SdkBytes.fromByteArray(payload))
+                    .build());
+        } catch (JsonProcessingException | RuntimeException e) {
+            throw new DeviceParameterCommandException(e);
+        }
+    }
+
+    private static String newParameterRequestId() {
+        String timestamp = Long.toString(System.currentTimeMillis());
+        return "0".repeat(13 - timestamp.length()) + timestamp + "-"
+                + UUID.randomUUID().toString().replace("-", "");
+    }
+
+    private static final class DeviceParameterCommandException extends RuntimeException {
+        private DeviceParameterCommandException() {
+            super();
+        }
+
+        private DeviceParameterCommandException(Throwable cause) {
+            super(cause);
         }
     }
 
@@ -1102,6 +1238,21 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return text.trim();
     }
 
+    private static int requiredInteger(Map<String, Object> body, String field, int minimum, int maximum) {
+        Object value = body.get(field);
+        if (!(value instanceof Number number)) {
+            throw new BadRequestException("'" + field + "' must be an integer from "
+                    + minimum + " to " + maximum);
+        }
+        double numericValue = number.doubleValue();
+        if (!Double.isFinite(numericValue) || numericValue != Math.rint(numericValue)
+                || numericValue < minimum || numericValue > maximum) {
+            throw new BadRequestException("'" + field + "' must be an integer from "
+                    + minimum + " to " + maximum);
+        }
+        return (int) numericValue;
+    }
+
     private static String optionalString(Map<String, Object> body, String field, int maximumLength) {
         if (!body.containsKey(field) || body.get(field) == null) return null;
         if (!(body.get(field) instanceof String text) || text.length() > maximumLength) {
@@ -1462,17 +1613,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     }
 
     private void requireDeviceAccess(String userId, String deviceId, Map<String, String> claims) {
-        Map<String, AttributeValue> device = dynamo.getItem(GetItemRequest.builder()
-                .tableName(devicesTable)
-                .key(Map.of("deviceId", AttributeValue.builder().s(deviceId).build()))
-                .consistentRead(true)
-                .build()).item();
-        if (device == null || device.isEmpty()) {
-            throw new ForbiddenException();
-        }
-        if ("inactive".equals(stringValue(device.get("state")))) {
-            throw new ForbiddenException();
-        }
+        Map<String, AttributeValue> device = requireActiveDeviceRecord(deviceId);
         if (isSuperAdmin(claims)) return;
         String companyId = stringValue(device.get("companyId"));
         if (companyId == null) {
@@ -1495,6 +1636,36 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         if (!TenantScope.allowsDevice(assignedIds, deviceId)) {
             throw new ForbiddenException();
         }
+    }
+
+    private void requireParameterWriteAccess(
+            String userId, String deviceId, Map<String, String> claims) {
+        Map<String, AttributeValue> device = requireActiveDeviceRecord(deviceId);
+        if (isSuperAdmin(claims)) return;
+        if (!isDealer(claims)) throw new ForbiddenException();
+
+        String companyId = stringValue(device.get("companyId"));
+        if (companyId == null) throw new ForbiddenException();
+        List<Map<String, AttributeValue>> memberships = query(
+                membershipsTable, "userId", userId, "companyId", companyId, null, true);
+        if (memberships.isEmpty()
+                || !"active".equals(stringValue(memberships.get(0).get("state")))
+                || !"Dealer".equals(stringValue(memberships.get(0).get("role")))) {
+            throw new ForbiddenException();
+        }
+    }
+
+    private Map<String, AttributeValue> requireActiveDeviceRecord(String deviceId) {
+        Map<String, AttributeValue> device = dynamo.getItem(GetItemRequest.builder()
+                .tableName(devicesTable)
+                .key(Map.of("deviceId", stringAttribute(deviceId)))
+                .consistentRead(true)
+                .build()).item();
+        if (device == null || device.isEmpty()
+                || "inactive".equals(stringValue(device.get("state")))) {
+            throw new ForbiddenException();
+        }
+        return device;
     }
 
     private TelemetryPage queryTelemetry(

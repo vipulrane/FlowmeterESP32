@@ -71,7 +71,7 @@ void initModbus()
 // Config Register Batch Read (Registers 22..26)
 //-------------------------------------------------
 
-void readConfigRegisters()
+bool readConfigRegisters()
 {
     // Batch read 5 consecutive registers starting at 22:
     //   22: Flow Rate Range High
@@ -92,6 +92,7 @@ void readConfigRegisters()
         flowData.damping    = node.getResponseBuffer(4);
         Serial.printf("✅ Config registers read! Range Reg22=0x%04X, Reg23=0x%04X (Total=%u)\n",
                       flowData.flowRateRangeHigh, flowData.flowRateRangeLow, flowData.flowRateRange);
+        return true;
     }
     else
     {
@@ -110,6 +111,7 @@ void readConfigRegisters()
             Serial.println(result, HEX);
         }
     }
+    return false;
 }
 
 //-------------------------------------------------

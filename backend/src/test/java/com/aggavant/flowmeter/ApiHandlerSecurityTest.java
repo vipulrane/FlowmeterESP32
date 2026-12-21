@@ -1488,6 +1488,131 @@ class ApiHandlerSecurityTest {
         assertFalse(preferencesQueried.get());
     }
 
+    @Test
+    void superAdminCanPublishNonRetainedCorrelatedParameterWrite() {
+        AtomicReference<PublishRequest> published = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build(),
+                                "state", AttributeValue.builder().s("active").build())).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        IotDataPlaneClient iotData = (IotDataPlaneClient) Proxy.newProxyInstance(
+                IotDataPlaneClient.class.getClassLoader(),
+                new Class<?>[] { IotDataPlaneClient.class },
+                (proxy, method, arguments) -> {
+                    if ("publish".equals(method.getName())) {
+                        published.set((PublishRequest) arguments[0]);
+                        return PublishResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected IoT operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool", iotData);
+
+        var response = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/devices/meter-1/configuration", "POST",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"flowUnit\":2,\"volumeUnit\":7,\"damping\":3,\"minFlow\":10,\"maxFlow\":200}"), null);
+
+        assertEquals(202, response.getStatusCode());
+        assertTrue(response.getBody().matches("(?s).*\"requestId\":\"[0-9]{13}-[0-9a-f]{32}\".*"));
+        assertEquals("esp32/flowmeter/settings/meter-1", published.get().topic());
+        assertEquals(1, published.get().qos());
+        assertFalse(published.get().retain());
+        assertTrue(published.get().payload().asUtf8String().contains("\"flow_unit\":2"));
+        assertTrue(published.get().payload().asUtf8String().contains("\"min_flow_rate\":10"));
+        assertTrue(published.get().payload().asUtf8String().contains("\"max_flow_rate\":200"));
+    }
+
+    @Test
+    void endUserCannotWriteParametersForAnAssignedDevice() {
+        AtomicBoolean publishCalled = new AtomicBoolean();
+        Map<String, AttributeValue> membership = Map.of(
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "role", AttributeValue.builder().s("EndUser").build(),
+                "state", AttributeValue.builder().s("active").build(),
+                "assignedDeviceIds", AttributeValue.builder().ss("meter-1").build());
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build(),
+                                "state", AttributeValue.builder().s("active").build())).build();
+                    }
+                    if ("query".equals(method.getName())) {
+                        return QueryResponse.builder().items(List.of(membership)).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        IotDataPlaneClient iotData = (IotDataPlaneClient) Proxy.newProxyInstance(
+                IotDataPlaneClient.class.getClassLoader(),
+                new Class<?>[] { IotDataPlaneClient.class },
+                (proxy, method, arguments) -> {
+                    if ("publish".equals(method.getName())) {
+                        publishCalled.set(true);
+                        return PublishResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected IoT operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool", iotData);
+
+        var response = handler.handleRequest(authorizedRequest(
+                "end-user-1", "/v1/devices/meter-1/configuration", "POST",
+                Map.of("cognito:groups", "[\"EndUser\"]"),
+                "{\"flowUnit\":2,\"volumeUnit\":7,\"damping\":3,\"minFlow\":10,\"maxFlow\":200}"), null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(publishCalled.get());
+    }
+
+    @Test
+    void parameterWriteRejectsFractionalRegisterValuesWithoutPublishing() {
+        AtomicBoolean publishCalled = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build(),
+                                "state", AttributeValue.builder().s("active").build())).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        IotDataPlaneClient iotData = (IotDataPlaneClient) Proxy.newProxyInstance(
+                IotDataPlaneClient.class.getClassLoader(),
+                new Class<?>[] { IotDataPlaneClient.class },
+                (proxy, method, arguments) -> {
+                    if ("publish".equals(method.getName())) {
+                        publishCalled.set(true);
+                        return PublishResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected IoT operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool", iotData);
+
+        var response = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/devices/meter-1/configuration", "POST",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"flowUnit\":2.5,\"volumeUnit\":7,\"damping\":3,\"minFlow\":10,\"maxFlow\":200}"), null);
+
+        assertEquals(400, response.getStatusCode());
+        assertFalse(publishCalled.get());
+    }
+
     private static DynamoDbClient accessTestDynamo(
             Map<String, AttributeValue> membership, AtomicBoolean telemetryQueried) {
         return (DynamoDbClient) Proxy.newProxyInstance(
