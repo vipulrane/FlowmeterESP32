@@ -32,6 +32,7 @@ resource "aws_iam_role_policy" "api_data" {
         Action = [
           "dynamodb:GetItem",
           "dynamodb:PutItem",
+          "dynamodb:UpdateItem",
           "dynamodb:Query",
           "dynamodb:Scan"
         ]
@@ -43,6 +44,11 @@ resource "aws_iam_role_policy" "api_data" {
           aws_dynamodb_table.companies.arn,
           aws_dynamodb_table.preferences.arn
         ]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = "${aws_s3_bucket.dashboard.arn}/company-logos/*"
       },
       {
         Effect = "Allow"
@@ -100,6 +106,7 @@ resource "aws_lambda_function" "api" {
       PREFERENCES_TABLE = aws_dynamodb_table.preferences.name
       USER_POOL_ID      = aws_cognito_user_pool.users.id
       IOT_ENDPOINT      = data.aws_iot_endpoint.data.endpoint_address
+      DASHBOARD_BUCKET  = aws_s3_bucket.dashboard.id
     }
   }
 
@@ -186,6 +193,14 @@ resource "aws_apigatewayv2_route" "admin_companies" {
 
   api_id             = aws_apigatewayv2_api.http.id
   route_key          = "${each.value} /v1/admin/companies"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_company_logo" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "PUT /v1/admin/companies/{companyId}/logo"
   target             = "integrations/${aws_apigatewayv2_integration.api.id}"
   authorization_type = "JWT"
   authorizer_id      = aws_apigatewayv2_authorizer.cognito.id

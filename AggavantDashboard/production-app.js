@@ -407,6 +407,7 @@
     sessionStorage.removeItem(authModeKey);
     sessionStorage.removeItem(verifierKey);
     sessionStorage.removeItem(stateKey);
+    updateCompanyHeader();
     if (refreshTimer) {
       window.clearInterval(refreshTimer);
       refreshTimer = null;
@@ -455,6 +456,23 @@
       throw new Error("The service returned HTTP " + response.status + ".");
     }
     return response.json();
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        if (typeof reader.result !== "string") {
+          reject(new Error("The logo image could not be read."));
+          return;
+        }
+        resolve(reader.result);
+      };
+      reader.onerror = function () {
+        reject(new Error("The logo image could not be read."));
+      };
+      reader.readAsDataURL(file);
+    });
   }
 
   function escapeHtml(value) {
@@ -506,6 +524,46 @@
 
   function canManageCompanyUsers() {
     return isSuperAdmin || (isDealer && companyRoles.get(companySelect.value) === "Dealer");
+  }
+
+  function updateCompanyHeader() {
+    var header = document.getElementById("company-header");
+    var logo = document.getElementById("company-header-logo");
+    var name = document.getElementById("company-header-name");
+    if (!header || !logo || !name) return;
+    var selectedOption = companySelect.options[companySelect.selectedIndex];
+    var companyName = accessToken && companySelect.value && selectedOption
+      ? selectedOption.textContent.trim()
+      : "";
+    if (!companyName) {
+      header.hidden = true;
+      logo.hidden = true;
+      logo.removeAttribute("src");
+      name.textContent = "";
+      name.hidden = true;
+      return;
+    }
+
+    header.hidden = false;
+    name.textContent = companyName;
+    var logoKey = selectedOption.getAttribute("data-logo-key") || "";
+    if (/^company-logos\/[A-Za-z0-9][A-Za-z0-9_-]{0,79}\/logo$/.test(logoKey)) {
+      logo.alt = companyName;
+      name.hidden = true;
+      logo.onerror = function () {
+        logo.hidden = true;
+        logo.removeAttribute("src");
+        name.hidden = false;
+      };
+      logo.hidden = false;
+      logo.src = new URL(logoKey.split("/").map(encodeURIComponent).join("/"),
+        window.location.origin + "/").toString();
+    } else {
+      logo.onerror = null;
+      logo.hidden = true;
+      logo.removeAttribute("src");
+      name.hidden = false;
+    }
   }
 
   function updateNavigation() {
@@ -1575,6 +1633,10 @@
 
   function renderAdminDevicesPage() {
     var companyId = companySelect.value;
+    var selectedCompanyOption = companySelect.options[companySelect.selectedIndex];
+    var selectedCompanyName = companyId && selectedCompanyOption
+      ? selectedCompanyOption.textContent
+      : "No company selected";
     var rows = adminDevices.map(function (device) {
       var inactive = device.state === "inactive";
       var storeInDynamo = device.storeInDynamo !== false;
@@ -1640,7 +1702,17 @@
       '<div class="view-toggle"><button class="button primary" type="submit">' +
       (editing ? "Save changes" : "Add flowmeter") + "</button>" +
       (editing ? '<button class="button" type="button" data-cancel-device>Edit cancel</button>' : "") +
-      "</div></form></section>",
+      "</div></form>",
+      '<form class="panel form-panel company-logo-form" data-admin-form="company-logo">',
+      '<h3>Company logo</h3>',
+      '<p class="company-logo-help">Upload a logo for ' + escapeHtml(selectedCompanyName) +
+      '. It appears in the header for this company’s users.</p>',
+      '<div class="form-field"><label for="company-logo-input">Logo image</label>',
+      '<input id="company-logo-input" name="companyLogo" type="file" ' +
+      'accept="image/png,image/jpeg,image/webp" required></div>',
+      '<small class="company-logo-help">PNG, JPEG, or WebP · maximum 2 MB</small>',
+      '<button class="button primary" type="submit"' + (companyId ? "" : " disabled") +
+      '>Upload logo</button></form></section>',
       '<section class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Flowmeters · ' +
       escapeHtml(companySelect.options[companySelect.selectedIndex]
         ? companySelect.options[companySelect.selectedIndex].text : companyId || "No organization") +
@@ -1903,7 +1975,7 @@
           adminCompanies = Array.isArray(companyResult.companies) ? companyResult.companies : [];
         }
         companies = adminCompanies.map(function (company) {
-          return [company.companyId, company.companyName || company.companyId];
+          return [company.companyId, company.companyName || company.companyId, company.logoKey || ""];
         });
       } else {
         var results = await Promise.all([
@@ -1916,12 +1988,13 @@
           return [company.companyId, company.role];
         }));
         companies = userCompanies.map(function (company) {
-          return [company.companyId, company.companyName || company.companyId];
+          return [company.companyId, company.companyName || company.companyId, company.logoKey || ""];
         });
       }
       var selectedCompany = preferredCompanyId || companySelect.value;
       companySelect.innerHTML = companies.map(function (company) {
-        return '<option value="' + escapeHtml(company[0]) + '">' + escapeHtml(company[1]) + "</option>";
+        return '<option value="' + escapeHtml(company[0]) + '" data-logo-key="' +
+          escapeHtml(company[2]) + '">' + escapeHtml(company[1]) + "</option>";
       }).join("");
       if (companies.some(function (company) { return company[0] === selectedCompany; })) {
         companySelect.value = selectedCompany;
@@ -1931,6 +2004,7 @@
         companySelect.innerHTML = '<option value="">No assigned company</option>';
       }
       companySelect.disabled = companies.length === 0;
+      updateCompanyHeader();
       updateNavigation();
 
       if (companySelect.value) {
@@ -1988,6 +2062,40 @@
     var values = new FormData(form);
     adminError = "";
     try {
+      if (formType === "company-logo") {
+        var companyId = companySelect.value;
+        if (!companyId) throw new Error("Select a company before uploading its logo.");
+        var logoInput = form.querySelector('input[type="file"]');
+        var logoFile = logoInput.files && logoInput.files[0];
+        if (!logoFile) throw new Error("Choose a logo image to upload.");
+        if (["image/png", "image/jpeg", "image/webp"].indexOf(logoFile.type) === -1) {
+          throw new Error("Choose a PNG, JPEG, or WebP logo image.");
+        }
+        if (logoFile.size === 0 || logoFile.size > 2 * 1024 * 1024) {
+          throw new Error("Logo images must be larger than 0 bytes and no more than 2 MB.");
+        }
+        var logoDataUrl = await readFileAsDataUrl(logoFile);
+        var logoSeparator = logoDataUrl.indexOf(",");
+        if (logoSeparator < 0 || logoDataUrl.slice(0, logoSeparator).indexOf(";base64") === -1) {
+          throw new Error("The selected logo image could not be encoded.");
+        }
+        var logoResponse = await apiRequest(
+          "/v1/admin/companies/" + encodeURIComponent(companyId) + "/logo",
+          "PUT",
+          {
+            contentType: logoFile.type,
+            imageBase64: logoDataUrl.slice(logoSeparator + 1)
+          });
+        if (!logoResponse.logoKey) throw new Error("The service did not return the saved company logo.");
+        adminCompanies = null;
+        var selectedOption = companySelect.options[companySelect.selectedIndex];
+        if (selectedOption) selectedOption.setAttribute("data-logo-key", logoResponse.logoKey);
+        updateCompanyHeader();
+        showToast("Company logo updated.");
+        await loadReadings(companyId);
+        await loadActiveAdminPage();
+        return;
+      }
       if (formType === "company") {
         var companyResponse = await apiRequest("/v1/admin/companies", "POST", {
           companyId: values.get("companyId"),
@@ -2215,6 +2323,7 @@
       }
     });
     companySelect.addEventListener("change", async function () {
+      updateCompanyHeader();
       historyResult = null;
       historyError = "";
       settingsError = "";

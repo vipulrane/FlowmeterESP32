@@ -27,9 +27,14 @@ import software.amazon.awssdk.services.dynamodb.model.PutItemRequest;
 import software.amazon.awssdk.services.dynamodb.model.PutItemResponse;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse;
 import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
 import software.amazon.awssdk.services.iotdataplane.model.PublishRequest;
 import software.amazon.awssdk.services.iotdataplane.model.PublishResponse;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.PutObjectResponse;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
@@ -261,6 +266,106 @@ class ApiHandlerSecurityTest {
         assertEquals("company-1", written.get().item().get("companyId").s());
         assertEquals("active", written.get().item().get("state").s());
         assertEquals("attribute_not_exists(companyId)", written.get().conditionExpression());
+    }
+
+    @Test
+    void superAdminCanUploadCompanyLogoAndSaveItsKey() {
+        AtomicReference<PutObjectRequest> uploaded = new AtomicReference<>();
+        AtomicReference<UpdateItemRequest> updated = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "companyId", AttributeValue.builder().s("company-1").build())).build();
+                    }
+                    if ("updateItem".equals(method.getName())) {
+                        updated.set((UpdateItemRequest) arguments[0]);
+                        return UpdateItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        S3Client s3 = (S3Client) Proxy.newProxyInstance(
+                S3Client.class.getClassLoader(),
+                new Class<?>[] { S3Client.class },
+                (proxy, method, arguments) -> {
+                    if ("putObject".equals(method.getName())) {
+                        uploaded.set((PutObjectRequest) arguments[0]);
+                        return PutObjectResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected S3 operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool", null, s3, "dashboard-bucket");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/companies/company-1/logo", "PUT",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"contentType\":\"image/png\",\"imageBase64\":\"iVBORw0KGgo=\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(200, response.getStatusCode());
+        assertEquals("company-logos/company-1/logo", uploaded.get().key());
+        assertEquals("image/png", uploaded.get().contentType());
+        assertEquals("company-logos/company-1/logo",
+                updated.get().expressionAttributeValues().get(":logoKey").s());
+        assertTrue(response.getBody().contains("\"logoKey\":\"company-logos/company-1/logo\""));
+    }
+
+    @Test
+    void companyLogoUploadRejectsNonImageContentBeforeStorage() {
+        AtomicBoolean objectUploaded = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "companyId", AttributeValue.builder().s("company-1").build())).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        S3Client s3 = (S3Client) Proxy.newProxyInstance(
+                S3Client.class.getClassLoader(),
+                new Class<?>[] { S3Client.class },
+                (proxy, method, arguments) -> {
+                    if ("putObject".equals(method.getName())) objectUploaded.set(true);
+                    throw new AssertionError("Invalid image data must not be uploaded");
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool", null, s3, "dashboard-bucket");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/companies/company-1/logo", "PUT",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"contentType\":\"image/png\",\"imageBase64\":\"dGVzdA==\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(400, response.getStatusCode());
+        assertFalse(objectUploaded.get());
+    }
+
+    @Test
+    void companyLogoUploadRequiresSuperAdminBeforeDatabaseAccess() {
+        AtomicBoolean databaseCalled = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    databaseCalled.set(true);
+                    throw new AssertionError("Non-admin logo uploads must be denied before database access");
+                });
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "user-1", "/v1/admin/companies/company-1/logo", "PUT",
+                Map.of("cognito:groups", "[\"EndUser\"]"),
+                "{\"contentType\":\"image/png\",\"imageBase64\":\"iVBORw0KGgo=\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(databaseCalled.get());
     }
 
     @Test
@@ -1180,7 +1285,9 @@ class ApiHandlerSecurityTest {
                     }
                     if ("getItem".equals(method.getName())) {
                         return GetItemResponse.builder().item(Map.of(
-                                "companyName", AttributeValue.builder().s("Company One").build())).build();
+                                "companyName", AttributeValue.builder().s("Company One").build(),
+                                "logoKey", AttributeValue.builder()
+                                        .s("company-logos/company-1/logo").build())).build();
                     }
                     throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
                 });
@@ -1191,6 +1298,7 @@ class ApiHandlerSecurityTest {
         assertEquals(200, response.getStatusCode());
         assertTrue(response.getBody().contains("\"companyId\":\"company-1\""));
         assertTrue(response.getBody().contains("\"companyName\":\"Company One\""));
+        assertTrue(response.getBody().contains("\"logoKey\":\"company-logos/company-1/logo\""));
         assertTrue(response.getBody().contains("\"role\":\"Dealer\""));
         assertFalse(response.getBody().contains("company-2"));
     }

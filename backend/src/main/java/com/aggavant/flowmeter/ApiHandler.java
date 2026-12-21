@@ -8,6 +8,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cognitoidentityprovider.CognitoIdentityProviderClient;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUserToGroupRequest;
@@ -31,8 +32,11 @@ import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
+import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
 import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
 import software.amazon.awssdk.services.iotdataplane.model.PublishRequest;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 import java.net.URI;
 import java.time.DateTimeException;
@@ -51,6 +55,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private static final long MAX_HISTORY_MILLIS = 90L * 24 * 60 * 60 * 1000;
     private static final int MAX_HISTORY_ITEMS = 500;
     private static final int MAX_COMPANIES = 5000;
+    private static final int MAX_COMPANY_LOGO_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_COMPANY_LOGO_BASE64_LENGTH = ((MAX_COMPANY_LOGO_BYTES + 2) / 3) * 4;
+    private static final Set<String> COMPANY_LOGO_CONTENT_TYPES =
+            Set.of("image/png", "image/jpeg", "image/webp");
     private static final Pattern ID_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,79}");
     private static final Pattern EMAIL_PATTERN = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
     private static final Pattern SIM_PHONE_PATTERN = Pattern.compile("\\+?[0-9][0-9 ()-]{4,30}");
@@ -65,6 +73,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private final String preferencesTable;
     private final String userPoolId;
     private final IotDataPlaneClient iotData;
+    private final S3Client s3;
+    private final String dashboardBucket;
 
     public ApiHandler() {
         this(
@@ -80,7 +90,9 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 IotDataPlaneClient.builder()
                         .endpointOverride(URI.create("https://" + requiredEnv("IOT_ENDPOINT")))
                         .region(Region.of(requiredEnv("AWS_REGION")))
-                        .build());
+                        .build(),
+                S3Client.create(),
+                requiredEnv("DASHBOARD_BUCKET"));
     }
 
     ApiHandler(
@@ -118,6 +130,23 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             String preferencesTable,
             String userPoolId,
             IotDataPlaneClient iotData) {
+        this(dynamo, cognito, devicesTable, membershipsTable, telemetryTable, alarmsTable,
+                companiesTable, preferencesTable, userPoolId, iotData, null, null);
+    }
+
+    ApiHandler(
+            DynamoDbClient dynamo,
+            CognitoIdentityProviderClient cognito,
+            String devicesTable,
+            String membershipsTable,
+            String telemetryTable,
+            String alarmsTable,
+            String companiesTable,
+            String preferencesTable,
+            String userPoolId,
+            IotDataPlaneClient iotData,
+            S3Client s3,
+            String dashboardBucket) {
         this.dynamo = dynamo;
         this.cognito = cognito;
         this.devicesTable = devicesTable;
@@ -128,6 +157,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         this.preferencesTable = preferencesTable;
         this.userPoolId = userPoolId;
         this.iotData = iotData;
+        this.s3 = s3;
+        this.dashboardBucket = dashboardBucket;
     }
 
     @Override
@@ -161,6 +192,12 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 if ("POST".equals(method)) {
                     return createCompany(event);
                 }
+            }
+            if (segments.length == 6 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "companies".equals(segments[3])
+                    && "logo".equals(segments[5]) && "PUT".equals(method)) {
+                requireSuperAdmin(claims);
+                return uploadCompanyLogo(event, requirePathId(segments[4], "Company ID"));
             }
             if (segments.length == 6 && "v1".equals(segments[1])
                     && "admin".equals(segments[2]) && "companies".equals(segments[3])
@@ -299,6 +336,66 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 .conditionExpression("attribute_not_exists(companyId)")
                 .build());
         return json(201, Map.of("company", toPublicCompanyMap(item)));
+    }
+
+    private APIGatewayV2HTTPResponse uploadCompanyLogo(
+            APIGatewayV2HTTPEvent event, String companyId) {
+        if (s3 == null || dashboardBucket == null || dashboardBucket.isBlank()) {
+            throw new IllegalStateException("Company logo storage is not configured");
+        }
+        requireCompany(companyId);
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of("contentType", "imageBase64"));
+        String contentType = requiredString(body, "contentType", 40);
+        if (!COMPANY_LOGO_CONTENT_TYPES.contains(contentType)) {
+            throw new BadRequestException("'contentType' must be PNG, JPEG, or WebP");
+        }
+        String imageBase64 = requiredString(
+                body, "imageBase64", MAX_COMPANY_LOGO_BASE64_LENGTH);
+        byte[] imageBytes;
+        try {
+            imageBytes = Base64.getDecoder().decode(imageBase64);
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("'imageBase64' must contain valid base64 data");
+        }
+        if (imageBytes.length == 0 || imageBytes.length > MAX_COMPANY_LOGO_BYTES
+                || !hasImageSignature(imageBytes, contentType)) {
+            throw new BadRequestException("Logo must be a valid PNG, JPEG, or WebP image up to 2 MB");
+        }
+
+        String logoKey = "company-logos/" + companyId + "/logo";
+        s3.putObject(PutObjectRequest.builder()
+                        .bucket(dashboardBucket)
+                        .key(logoKey)
+                        .contentType(contentType)
+                        .cacheControl("no-cache, no-store, must-revalidate")
+                        .build(),
+                RequestBody.fromBytes(imageBytes));
+        dynamo.updateItem(UpdateItemRequest.builder()
+                .tableName(companiesTable)
+                .key(Map.of("companyId", stringAttribute(companyId)))
+                .updateExpression("SET #logoKey = :logoKey")
+                .expressionAttributeNames(Map.of("#logoKey", "logoKey"))
+                .expressionAttributeValues(Map.of(":logoKey", stringAttribute(logoKey)))
+                .conditionExpression("attribute_exists(companyId)")
+                .build());
+        return json(200, Map.of("logoKey", logoKey));
+    }
+
+    private static boolean hasImageSignature(byte[] bytes, String contentType) {
+        return switch (contentType) {
+            case "image/png" -> bytes.length >= 8
+                    && bytes[0] == (byte) 0x89 && bytes[1] == 'P' && bytes[2] == 'N'
+                    && bytes[3] == 'G' && bytes[4] == 0x0d && bytes[5] == 0x0a
+                    && bytes[6] == 0x1a && bytes[7] == 0x0a;
+            case "image/jpeg" -> bytes.length >= 3
+                    && bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xd8
+                    && bytes[2] == (byte) 0xff;
+            case "image/webp" -> bytes.length >= 12
+                    && "RIFF".equals(new String(bytes, 0, 4, java.nio.charset.StandardCharsets.US_ASCII))
+                    && "WEBP".equals(new String(bytes, 8, 4, java.nio.charset.StandardCharsets.US_ASCII));
+            default -> false;
+        };
     }
 
     private APIGatewayV2HTTPResponse listAdminDevices(APIGatewayV2HTTPEvent event) {
@@ -1088,7 +1185,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
 
     private static Map<String, Object> toPublicCompanyMap(Map<String, AttributeValue> item) {
         Map<String, Object> result = new HashMap<>();
-        for (String field : Set.of("companyId", "companyName", "state")) {
+        for (String field : Set.of("companyId", "companyName", "state", "logoKey")) {
             if (item.containsKey(field)) result.put(field, toJavaValue(item.get(field)));
         }
         return result;
@@ -1191,19 +1288,23 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 continue;
             }
             String companyName = stringValue(membership.get("companyName"));
-            if (companyName == null) {
-                Map<String, AttributeValue> company = dynamo.getItem(GetItemRequest.builder()
-                        .tableName(companiesTable)
-                        .key(Map.of("companyId", stringAttribute(companyId)))
-                        .consistentRead(true)
-                        .build()).item();
-                if (company != null) {
+            Map<String, AttributeValue> company = dynamo.getItem(GetItemRequest.builder()
+                    .tableName(companiesTable)
+                    .key(Map.of("companyId", stringAttribute(companyId)))
+                    .consistentRead(true)
+                    .build()).item();
+            if (company != null && !company.isEmpty()) {
+                if (companyName == null) {
                     companyName = stringValue(company.get("companyName"));
                 }
             }
             Map<String, Object> publicCompany = new HashMap<>();
             publicCompany.put("companyId", companyId);
             publicCompany.put("companyName", companyName == null ? companyId : companyName);
+            if (company != null) {
+                String logoKey = stringValue(company.get("logoKey"));
+                if (logoKey != null) publicCompany.put("logoKey", logoKey);
+            }
             String role = stringValue(membership.get("role"));
             if (role != null) {
                 publicCompany.put("role", role);
