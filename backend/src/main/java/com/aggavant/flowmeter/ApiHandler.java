@@ -47,8 +47,10 @@ import software.amazon.awssdk.services.iot.model.TimeoutConfig;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
@@ -56,10 +58,12 @@ import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignReques
 import java.net.URI;
 import java.time.Duration;
 import java.time.DateTimeException;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -303,6 +307,12 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                     return updateDevice(event, requirePathId(segments[4], "Device ID"));
                 }
             }
+            if (segments.length == 4 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "firmware".equals(segments[3])
+                    && "GET".equals(method)) {
+                requireSuperAdmin(claims);
+                return listFirmware();
+            }
             if (segments.length == 5 && "v1".equals(segments[1])
                     && "admin".equals(segments[2]) && "firmware".equals(segments[3])) {
                 requireSuperAdmin(claims);
@@ -514,6 +524,50 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             updateCompanyLogoKey(companyId, logoKey);
         }
         return json(200, Map.of("logoKey", logoKey));
+    }
+
+    private APIGatewayV2HTTPResponse listFirmware() {
+        if (s3 == null || firmwareBucket == null || firmwareBucket.isBlank()) {
+            throw new IllegalStateException("Firmware storage is not configured");
+        }
+        List<Map<String, Object>> firmware = new ArrayList<>();
+        String continuationToken = null;
+        do {
+            var page = s3.listObjectsV2(ListObjectsV2Request.builder()
+                    .bucket(firmwareBucket)
+                    .prefix("firmware/")
+                    .maxKeys(1000)
+                    .continuationToken(continuationToken)
+                    .build());
+            for (S3Object object : page.contents()) {
+                String key = object.key();
+                String[] parts = key.split("/", -1);
+                if (parts.length != 3 || !"firmware".equals(parts[0])
+                        || !FIRMWARE_VERSION_PATTERN.matcher(parts[1]).matches()
+                        || !parts[2].matches("[a-fA-F0-9]{64}\\.bin")
+                        || object.size() < 1 || object.size() > MAX_FIRMWARE_BYTES) {
+                    continue;
+                }
+                String sha256 = parts[2].substring(0, parts[2].length() - 4)
+                        .toLowerCase(java.util.Locale.ROOT);
+                if (!firmwareKey(parts[1], sha256).equals(key)) {
+                    continue;
+                }
+                firmware.add(Map.of(
+                        "version", parts[1],
+                        "firmwareKey", key,
+                        "sha256", sha256,
+                        "sizeBytes", object.size(),
+                        "lastModified", object.lastModified() == null
+                                ? Instant.EPOCH.toString() : object.lastModified().toString()));
+            }
+            continuationToken = Boolean.TRUE.equals(page.isTruncated())
+                    ? page.nextContinuationToken() : null;
+        } while (continuationToken != null);
+
+        firmware.sort(Comparator.comparing(
+                item -> Instant.parse((String) item.get("lastModified")), Comparator.reverseOrder()));
+        return json(200, Map.of("firmware", firmware));
     }
 
     private APIGatewayV2HTTPResponse createFirmwareUploadUrl(APIGatewayV2HTTPEvent event) {

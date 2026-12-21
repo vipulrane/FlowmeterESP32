@@ -52,6 +52,16 @@ resource "aws_iam_role_policy" "api_data" {
       },
       {
         Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = aws_s3_bucket.firmware.arn
+        Condition = {
+          StringLike = {
+            "s3:prefix" = ["firmware/", "firmware/*"]
+          }
+        }
+      },
+      {
+        Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject"]
         Resource = "${aws_s3_bucket.firmware.arn}/firmware/*"
       },
@@ -295,6 +305,14 @@ resource "aws_apigatewayv2_route" "admin_device" {
 resource "aws_apigatewayv2_route" "admin_firmware_upload" {
   api_id             = aws_apigatewayv2_api.http.id
   route_key          = "POST /v1/admin/firmware/uploads"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_firmware_list" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/admin/firmware"
   target             = "integrations/${aws_apigatewayv2_integration.api.id}"
   authorization_type = "JWT"
   authorizer_id      = aws_apigatewayv2_authorizer.cognito.id

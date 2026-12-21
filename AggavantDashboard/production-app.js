@@ -53,6 +53,8 @@
   var firmwareJobId = sessionStorage.getItem("aggavant_firmware_job_id") || "";
   var firmwareJobStatus = null;
   var firmwareStatusError = "";
+  var firmwareCatalog = null;
+  var firmwareCatalogError = "";
   var firmwareUploadInProgress = false;
   var firmwarePollTimer = null;
   var preferencesByCompany = new Map();
@@ -1976,6 +1978,30 @@
       (executionMarkup ? "<ul>" + executionMarkup + "</ul>" : "") + "</div>";
   }
 
+  function firmwareCatalogOptionLabel(firmware) {
+    var sizeKb = Math.max(1, Math.ceil(Number(firmware.sizeBytes || 0) / 1024));
+    var checksum = String(firmware.sha256 || "").slice(0, 8);
+    return String(firmware.version || "Unknown version") + " · " + sizeKb + " KB" +
+      (checksum ? " · " + checksum : "");
+  }
+
+  function renderFirmwareCatalogOptions() {
+    if (firmwareCatalog === null) {
+      return '<option value="" disabled>Loading saved firmware…</option>';
+    }
+    if (firmwareCatalogError) {
+      return '<option value="" disabled>Saved firmware unavailable</option>';
+    }
+    if (firmwareCatalog.length === 0) {
+      return '<option value="" disabled>No saved firmware yet</option>';
+    }
+    return '<option value="">Select a saved firmware</option>' +
+      firmwareCatalog.map(function (firmware) {
+        return '<option value="' + escapeHtml(firmware.firmwareKey) + '">' +
+          escapeHtml(firmwareCatalogOptionLabel(firmware)) + "</option>";
+      }).join("");
+  }
+
   function renderAdminDevicesPage() {
     var companyId = companySelect.value;
     var selectedCompanyOption = companySelect.options[companySelect.selectedIndex];
@@ -2069,8 +2095,9 @@
       (editing ? '<button class="button" type="button" data-cancel-device>Edit cancel</button>' : "") +
       "</div></form></section>",
       '<section class="panel firmware-update-panel"><div class="panel-heading"><div class="panel-title">Firmware OTA</div></div>',
-      '<p class="company-logo-help">Upload a firmware .bin file and schedule an AWS IoT Job for active flowmeters in this organization.</p>',
+      '<p class="company-logo-help">Select a saved firmware or upload a new .bin image to schedule an AWS IoT Job for active flowmeters in this organization.</p>',
       '<form class="firmware-update-form" data-admin-form="firmware">',
+      '<div class="firmware-upload-fields">',
       '<div class="form-field"><label for="firmware-version-input">Firmware version</label>',
       '<input id="firmware-version-input" name="version" maxlength="64" required placeholder="1.2.3" ' +
       'pattern="(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?"></div>',
@@ -2080,14 +2107,23 @@
       '<span id="firmware-image-file-name" class="company-logo-file-name" aria-live="polite">No file chosen</span>',
       '<input id="firmware-image-input" class="company-logo-file-input" name="firmwareImage" type="file" ' +
       'accept=".bin,application/octet-stream" required></div>',
-      '<small class="company-logo-help">Maximum 1,900,000 bytes. Use an OTA-compatible partition scheme.</small></div>',
+      '<small id="firmware-image-help" class="company-logo-help">Maximum 1,900,000 bytes. Use an OTA-compatible partition scheme.</small></div>',
+      '</div>',
+      '<div class="form-field"><label for="firmware-catalog-input">Select firmware</label>',
+      '<select id="firmware-catalog-input" class="firmware-catalog-select" name="firmwareKey" size="5">',
+      renderFirmwareCatalogOptions(),
+      '</select>' +
+      (firmwareCatalogError
+        ? '<small class="error-state" role="alert">' + escapeHtml(firmwareCatalogError) + '</small>'
+        : '<small class="company-logo-help">Choose a saved version to reuse it, or upload a new image.</small>') +
+      '</div>',
       '<div class="form-field"><label for="firmware-devices-input">Target flowmeters</label>',
       '<select id="firmware-devices-input" name="deviceIds" multiple required size="5">' +
       (firmwareDeviceOptions || '<option value="" disabled>No active flowmeters available</option>') +
       '</select></div>',
       '<button class="button primary" type="submit"' +
       (firmwareUploadInProgress || !firmwareDeviceOptions ? " disabled" : "") +
-      '>' + (firmwareUploadInProgress ? "Uploading and scheduling…" : "Upload and schedule update") + '</button></form>',
+      '>' + (firmwareUploadInProgress ? "Scheduling update…" : "Upload and schedule update") + '</button></form>',
       '<p class="production-note">Existing meters need one USB flash of OTA-enabled firmware before their first wireless update. The version entered here must match FLOWMETER_FIRMWARE_VERSION in the firmware build. Signed download links expire after 7 days; rerun the job for meters that remain offline beyond that.</p>',
       renderFirmwareJobStatus(), "</section>",
       '<section class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Flowmeters · ' +
@@ -2284,30 +2320,76 @@
     }
   }
 
-  async function loadAdminDevices() {
-    if (!companySelect.value) {
-      adminDevices = [];
-      adminError = "Select or create an organization first.";
-      renderAdminDevicesPage();
-      return;
+  async function loadFirmwareCatalog() {
+    firmwareCatalog = null;
+    firmwareCatalogError = "";
+    try {
+      var response = await apiRequest("/v1/admin/firmware");
+      if (!Array.isArray(response.firmware)) {
+        throw new Error("The service returned an invalid firmware list.");
+      }
+      firmwareCatalog = response.firmware;
+    } catch (error) {
+      firmwareCatalog = [];
+      firmwareCatalogError = "Could not load saved firmware: " + error.message;
     }
+  }
+
+  async function loadAdminDevices() {
     adminLoading = true;
     adminError = "";
     renderAdminDevicesPage();
-    try {
-      var response = await apiRequest(
-        "/v1/admin/devices?companyId=" + encodeURIComponent(companySelect.value));
-      adminDevices = Array.isArray(response.devices) ? response.devices : [];
-    } catch (error) {
-      adminError = error.message;
-    } finally {
-      adminLoading = false;
-      if (activePage === "devices") {
-        renderAdminDevicesPage();
-        if (firmwareJobId && !firmwareJobStatus) {
-          refreshFirmwareJobStatus(firmwareJobId);
-        }
+    if (!companySelect.value) {
+      adminDevices = [];
+      adminError = "Select or create an organization first.";
+    } else {
+      try {
+        var response = await apiRequest(
+          "/v1/admin/devices?companyId=" + encodeURIComponent(companySelect.value));
+        adminDevices = Array.isArray(response.devices) ? response.devices : [];
+      } catch (error) {
+        adminError = error.message;
       }
+    }
+    await loadFirmwareCatalog();
+    adminLoading = false;
+    if (activePage === "devices") {
+      renderAdminDevicesPage();
+      if (firmwareJobId && !firmwareJobStatus) {
+        refreshFirmwareJobStatus(firmwareJobId);
+      }
+    }
+  }
+
+  function updateFirmwareSelectionMode() {
+    var catalogSelect = document.getElementById("firmware-catalog-input");
+    var versionInput = document.getElementById("firmware-version-input");
+    var imageInput = document.getElementById("firmware-image-input");
+    var imageName = document.getElementById("firmware-image-file-name");
+    var imageHelp = document.getElementById("firmware-image-help");
+    var submitButton = document.querySelector('[data-admin-form="firmware"] button[type="submit"]');
+    if (!catalogSelect || !versionInput || !imageInput || !imageName || !imageHelp) return;
+
+    var wasUsingSavedFirmware = versionInput.readOnly;
+    var selectedFirmware = firmwareCatalog && firmwareCatalog.find(function (firmware) {
+      return firmware.firmwareKey === catalogSelect.value;
+    });
+    versionInput.readOnly = Boolean(selectedFirmware);
+    versionInput.value = selectedFirmware
+      ? selectedFirmware.version
+      : (wasUsingSavedFirmware ? "" : versionInput.value);
+    imageInput.disabled = Boolean(selectedFirmware);
+    imageInput.required = !selectedFirmware;
+    imageInput.value = "";
+    imageName.textContent = selectedFirmware
+      ? "Saved firmware selected: " + selectedFirmware.version
+      : "No file chosen";
+    imageHelp.textContent = selectedFirmware
+      ? "This saved image will be scheduled without uploading it again."
+      : "Maximum 1,900,000 bytes. Use an OTA-compatible partition scheme.";
+    if (submitButton && !firmwareUploadInProgress) {
+      submitButton.textContent = selectedFirmware
+        ? "Schedule selected firmware" : "Upload and schedule update";
     }
   }
 
@@ -2540,7 +2622,18 @@
         return;
       }
       if (formType === "firmware") {
-        var firmwareVersion = String(values.get("version") || "").trim();
+        var existingFirmwareKey = String(values.get("firmwareKey") || "");
+        var selectedFirmware = existingFirmwareKey
+          ? firmwareCatalog.find(function (firmware) {
+            return firmware.firmwareKey === existingFirmwareKey;
+          })
+          : null;
+        if (existingFirmwareKey && !selectedFirmware) {
+          throw new Error("The selected saved firmware is no longer available. Reload the page and try again.");
+        }
+        var firmwareVersion = selectedFirmware
+          ? selectedFirmware.version
+          : String(values.get("version") || "").trim();
         var firmwareFileInput = form.querySelector('input[type="file"]');
         var firmwareFile = firmwareFileInput.files && firmwareFileInput.files[0];
         var targetDeviceIds = values.getAll("deviceIds").map(function (deviceId) {
@@ -2550,43 +2643,52 @@
           firmwareVersion)) {
           throw new Error("Enter a semantic firmware version, such as 1.2.3.");
         }
-        if (!firmwareFile || !firmwareFile.name.toLowerCase().endsWith(".bin") ||
-            firmwareFile.size < 1 || firmwareFile.size > 1900000) {
+        if (!selectedFirmware && (!firmwareFile || !firmwareFile.name.toLowerCase().endsWith(".bin") ||
+            firmwareFile.size < 1 || firmwareFile.size > 1900000)) {
           throw new Error("Choose a .bin firmware image between 1 byte and 1,900,000 bytes.");
         }
         if (targetDeviceIds.length < 1 || targetDeviceIds.length > 50) {
           throw new Error("Select between 1 and 50 active flowmeters.");
         }
-        if (!window.crypto || !window.crypto.subtle) {
+        if (!selectedFirmware && (!window.crypto || !window.crypto.subtle)) {
           throw new Error("Secure firmware upload requires opening the dashboard over HTTPS.");
         }
         firmwareUploadInProgress = true;
         var firmwareSubmit = form.querySelector('button[type="submit"]');
         if (firmwareSubmit) {
           firmwareSubmit.disabled = true;
-          firmwareSubmit.textContent = "Uploading and scheduling…";
+          firmwareSubmit.textContent = selectedFirmware
+            ? "Scheduling update…" : "Uploading and scheduling…";
         }
-        var firmwareBytes = await firmwareFile.arrayBuffer();
-        var firmwareDigestBytes = await window.crypto.subtle.digest("SHA-256", firmwareBytes);
-        var firmwareSha256 = Array.from(new Uint8Array(firmwareDigestBytes)).map(function (value) {
-          return value.toString(16).padStart(2, "0");
-        }).join("");
-        var firmwareUpload = await apiRequest("/v1/admin/firmware/uploads", "POST", {
-          version: firmwareVersion,
-          sizeBytes: firmwareFile.size,
-          sha256: firmwareSha256
-        });
-        var firmwarePutResponse = await fetch(firmwareUpload.uploadUrl, {
-          method: "PUT",
-          headers: firmwareUpload.requiredHeaders,
-          body: firmwareFile
-        });
-        if (!firmwarePutResponse.ok) {
-          throw new Error("Firmware upload failed (HTTP " + firmwarePutResponse.status + ").");
+        var firmwareKey;
+        var firmwareSha256;
+        if (selectedFirmware) {
+          firmwareKey = selectedFirmware.firmwareKey;
+          firmwareSha256 = selectedFirmware.sha256;
+        } else {
+          var firmwareBytes = await firmwareFile.arrayBuffer();
+          var firmwareDigestBytes = await window.crypto.subtle.digest("SHA-256", firmwareBytes);
+          firmwareSha256 = Array.from(new Uint8Array(firmwareDigestBytes)).map(function (value) {
+            return value.toString(16).padStart(2, "0");
+          }).join("");
+          var firmwareUpload = await apiRequest("/v1/admin/firmware/uploads", "POST", {
+            version: firmwareVersion,
+            sizeBytes: firmwareFile.size,
+            sha256: firmwareSha256
+          });
+          var firmwarePutResponse = await fetch(firmwareUpload.uploadUrl, {
+            method: "PUT",
+            headers: firmwareUpload.requiredHeaders,
+            body: firmwareFile
+          });
+          if (!firmwarePutResponse.ok) {
+            throw new Error("Firmware upload failed (HTTP " + firmwarePutResponse.status + ").");
+          }
+          firmwareKey = firmwareUpload.firmwareKey;
         }
         var firmwareJob = await apiRequest("/v1/admin/firmware/jobs", "POST", {
           version: firmwareVersion,
-          firmwareKey: firmwareUpload.firmwareKey,
+          firmwareKey: firmwareKey,
           sha256: firmwareSha256,
           deviceIds: targetDeviceIds
         });
@@ -2987,6 +3089,8 @@
         var selectedFirmwareImage = event.target.files && event.target.files[0];
         document.getElementById("firmware-image-file-name").textContent =
           selectedFirmwareImage ? selectedFirmwareImage.name : "No file chosen";
+      } else if (event.target.id === "firmware-catalog-input") {
+        updateFirmwareSelectionMode();
       } else if (event.target.id === "parameter-unit-category") {
         var parameterState = deviceParameterState(parameterDialogDeviceId);
         if (!parameterState.values) return;

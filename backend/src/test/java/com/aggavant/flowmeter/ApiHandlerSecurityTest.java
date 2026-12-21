@@ -43,11 +43,15 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
+import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 import java.lang.reflect.Proxy;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -118,6 +122,77 @@ class ApiHandlerSecurityTest {
 
         assertEquals(400, response.getStatusCode());
         assertTrue(response.getBody().contains("semantic version"));
+    }
+
+    @Test
+    void nonSuperAdminCannotListSavedFirmwareBeforeS3Access() {
+        AtomicBoolean s3Called = new AtomicBoolean();
+        S3Client s3 = (S3Client) Proxy.newProxyInstance(
+                S3Client.class.getClassLoader(),
+                new Class<?>[] { S3Client.class },
+                (proxy, method, arguments) -> {
+                    s3Called.set(true);
+                    throw new AssertionError("Firmware listing must be SuperAdmin-only");
+                });
+        ApiHandler handler = new ApiHandler(null, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool",
+                null, s3, "dashboard-bucket", "device-parameter-commands",
+                null, null, "firmware-bucket");
+
+        var response = handler.handleRequest(
+                authorizedGet("user-1", "/v1/admin/firmware"), null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(s3Called.get());
+    }
+
+    @Test
+    void superAdminCanListOnlyValidSavedFirmwareObjects() throws Exception {
+        String checksum = "a".repeat(64);
+        AtomicReference<ListObjectsV2Request> listRequest = new AtomicReference<>();
+        S3Client s3 = (S3Client) Proxy.newProxyInstance(
+                S3Client.class.getClassLoader(),
+                new Class<?>[] { S3Client.class },
+                (proxy, method, arguments) -> {
+                    if ("listObjectsV2".equals(method.getName())) {
+                        listRequest.set((ListObjectsV2Request) arguments[0]);
+                        return ListObjectsV2Response.builder()
+                                .contents(
+                                        S3Object.builder()
+                                                .key("firmware/1.2.3/" + checksum + ".bin")
+                                                .size(1024L)
+                                                .lastModified(Instant.parse("2026-12-20T10:00:00Z"))
+                                                .build(),
+                                        S3Object.builder()
+                                                .key("firmware/../not-a-firmware.bin")
+                                                .size(512L)
+                                                .build(),
+                                        S3Object.builder()
+                                                .key("firmware/2.0.0/" + "b".repeat(64) + ".bin")
+                                                .size(2_000_000L)
+                                                .build())
+                                .isTruncated(false)
+                                .build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected S3 operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(null, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool",
+                null, s3, "dashboard-bucket", "device-parameter-commands",
+                null, null, "firmware-bucket");
+
+        var response = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/admin/firmware", "GET",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"), null), null);
+        JsonNode firmwareResponse = new ObjectMapper().readTree(response.getBody());
+
+        assertEquals(200, response.getStatusCode());
+        assertEquals("firmware-bucket", listRequest.get().bucket());
+        assertEquals("firmware/", listRequest.get().prefix());
+        assertEquals(1, firmwareResponse.path("firmware").size());
+        assertEquals("1.2.3", firmwareResponse.path("firmware").get(0).path("version").asText());
+        assertEquals(checksum, firmwareResponse.path("firmware").get(0).path("sha256").asText());
+        assertEquals(1024, firmwareResponse.path("firmware").get(0).path("sizeBytes").asInt());
     }
 
     @Test
