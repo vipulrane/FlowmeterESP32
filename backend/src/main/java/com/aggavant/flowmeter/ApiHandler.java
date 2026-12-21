@@ -343,7 +343,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         if (s3 == null || dashboardBucket == null || dashboardBucket.isBlank()) {
             throw new IllegalStateException("Company logo storage is not configured");
         }
-        requireCompany(companyId);
+        Map<String, AttributeValue> company = requireCompany(companyId);
         Map<String, Object> body = requestBody(event);
         rejectUnknownFields(body, Set.of("contentType", "imageBase64"));
         String contentType = requiredString(body, "contentType", 40);
@@ -371,6 +371,36 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                         .cacheControl("no-cache, no-store, must-revalidate")
                         .build(),
                 RequestBody.fromBytes(imageBytes));
+        Map<String, AttributeValue> companyRecord = dynamo.getItem(GetItemRequest.builder()
+                .tableName(companiesTable)
+                .key(Map.of("companyId", stringAttribute(companyId)))
+                .consistentRead(true)
+                .build()).item();
+        if (companyRecord == null || companyRecord.isEmpty()) {
+            Map<String, AttributeValue> newCompany = new HashMap<>();
+            newCompany.put("companyId", stringAttribute(companyId));
+            String companyName = stringValue(company.get("companyName"));
+            newCompany.put("companyName", stringAttribute(
+                    companyName == null || companyName.isBlank() ? companyId : companyName));
+            newCompany.put("state", stringAttribute("active"));
+            newCompany.put("logoKey", stringAttribute(logoKey));
+            newCompany.put("createdAt", numberAttribute(System.currentTimeMillis()));
+            try {
+                dynamo.putItem(PutItemRequest.builder()
+                        .tableName(companiesTable)
+                        .item(newCompany)
+                        .conditionExpression("attribute_not_exists(companyId)")
+                        .build());
+            } catch (ConditionalCheckFailedException e) {
+                updateCompanyLogoKey(companyId, logoKey);
+            }
+        } else {
+            updateCompanyLogoKey(companyId, logoKey);
+        }
+        return json(200, Map.of("logoKey", logoKey));
+    }
+
+    private void updateCompanyLogoKey(String companyId, String logoKey) {
         dynamo.updateItem(UpdateItemRequest.builder()
                 .tableName(companiesTable)
                 .key(Map.of("companyId", stringAttribute(companyId)))
@@ -379,7 +409,6 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 .expressionAttributeValues(Map.of(":logoKey", stringAttribute(logoKey)))
                 .conditionExpression("attribute_exists(companyId)")
                 .build());
-        return json(200, Map.of("logoKey", logoKey));
     }
 
     private static boolean hasImageSignature(byte[] bytes, String contentType) {

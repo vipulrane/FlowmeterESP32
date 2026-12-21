@@ -314,6 +314,50 @@ class ApiHandlerSecurityTest {
     }
 
     @Test
+    void superAdminCanUploadLogoForCompanyInferredFromLegacyDevices() {
+        AtomicReference<PutItemRequest> created = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of()).build();
+                    }
+                    if ("query".equals(method.getName())) {
+                        return QueryResponse.builder().items(List.of(Map.of(
+                                "companyId", AttributeValue.builder().s("legacy-company").build(),
+                                "companyName", AttributeValue.builder().s("Legacy Company").build(),
+                                "deviceId", AttributeValue.builder().s("meter-1").build()))).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        created.set((PutItemRequest) arguments[0]);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        S3Client s3 = (S3Client) Proxy.newProxyInstance(
+                S3Client.class.getClassLoader(),
+                new Class<?>[] { S3Client.class },
+                (proxy, method, arguments) -> {
+                    if ("putObject".equals(method.getName())) return PutObjectResponse.builder().build();
+                    throw new UnsupportedOperationException("Unexpected S3 operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool", null, s3, "dashboard-bucket");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/companies/legacy-company/logo", "PUT",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"contentType\":\"image/png\",\"imageBase64\":\"iVBORw0KGgo=\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(200, response.getStatusCode());
+        assertEquals("Legacy Company", created.get().item().get("companyName").s());
+        assertEquals("company-logos/legacy-company/logo", created.get().item().get("logoKey").s());
+        assertEquals("attribute_not_exists(companyId)", created.get().conditionExpression());
+    }
+
+    @Test
     void companyLogoUploadRejectsNonImageContentBeforeStorage() {
         AtomicBoolean objectUploaded = new AtomicBoolean();
         DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
