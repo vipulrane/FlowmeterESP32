@@ -51,6 +51,25 @@ resource "aws_iam_role_policy" "api_data" {
         Resource = "${aws_s3_bucket.dashboard.arn}/company-logos/*"
       },
       {
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = "${aws_s3_bucket.firmware.arn}/firmware/*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "iot:CreateJob",
+          "iot:DescribeJob",
+          "iot:ListJobExecutionsForJob"
+        ]
+        Resource = "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:job/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["iot:DescribeThing"]
+        Resource = "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:thing/*"
+      },
+      {
         Effect = "Allow"
         Action = ["dynamodb:Query"]
         Resource = [
@@ -113,6 +132,7 @@ resource "aws_lambda_function" "api" {
       USER_POOL_ID                    = aws_cognito_user_pool.users.id
       IOT_ENDPOINT                    = data.aws_iot_endpoint.data.endpoint_address
       DASHBOARD_BUCKET                = aws_s3_bucket.dashboard.id
+      FIRMWARE_BUCKET                 = aws_s3_bucket.firmware.id
     }
   }
 
@@ -267,6 +287,24 @@ resource "aws_apigatewayv2_route" "admin_devices" {
 resource "aws_apigatewayv2_route" "admin_device" {
   api_id             = aws_apigatewayv2_api.http.id
   route_key          = "PATCH /v1/admin/devices/{deviceId}"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_firmware_upload" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "POST /v1/admin/firmware/uploads"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "admin_firmware_jobs" {
+  for_each = toset(["GET", "POST"])
+
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "${each.value} /v1/admin/firmware/jobs${each.value == "GET" ? "/{jobId}" : ""}"
   target             = "integrations/${aws_apigatewayv2_integration.api.id}"
   authorization_type = "JWT"
   authorizer_id      = aws_apigatewayv2_authorizer.cognito.id

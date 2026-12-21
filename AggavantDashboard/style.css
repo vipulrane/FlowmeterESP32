@@ -370,6 +370,13 @@ button { cursor: pointer; }
 .company-logo-file-input { border: 0 !important; cursor: pointer; height: 100% !important; inset: 0; opacity: 0; padding: 0 !important; position: absolute; width: 100% !important; z-index: 1; }
 .company-logo-file-button { align-items: center; background: #f3f5f8; border: 1px solid #bdc8d8; border-radius: 4px; color: #263d66; display: inline-flex; flex: 0 0 auto; font-size: 10px; height: 24px; justify-content: center; line-height: 1; padding: 0 9px; }
 .company-logo-file-name { color: #263d66; font-size: 10px; line-height: 1; margin-left: 8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.firmware-update-panel { margin-top: 16px; }
+.firmware-update-form { align-items: end; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); padding: 14px; }
+.firmware-update-form .form-field { margin: 0; min-width: 0; }
+.firmware-update-form select[multiple] { min-height: 112px; }
+.firmware-update-form .button { min-height: 34px; }
+.firmware-job-status { border-top: 1px solid #e8edf5; color: #40577f; font-size: 11px; margin-top: 6px; padding: 12px 14px; }
+.firmware-job-status ul { display: flex; flex-wrap: wrap; gap: 8px 18px; list-style: none; margin: 8px 0 0; padding: 0; }
 .mini-kpi { border: 1px solid #e8edf5; border-radius: 8px; margin: 8px 0; padding: 10px; }
 .mini-kpi span { color: #71819a; display: block; font-size: 9px; }
 .mini-kpi strong { color: #193872; display: block; font-size: 16px; margin-top: 4px; }

@@ -280,3 +280,44 @@ resource "aws_s3_bucket_versioning" "dashboard" {
     status = "Enabled"
   }
 }
+
+resource "aws_s3_bucket" "firmware" {
+  bucket = "${var.project_name}-firmware-${var.environment}-${var.aws_account_id}"
+}
+
+resource "aws_s3_bucket_public_access_block" "firmware" {
+  bucket                  = aws_s3_bucket.firmware.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "firmware" {
+  bucket = aws_s3_bucket.firmware.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_versioning" "firmware" {
+  bucket = aws_s3_bucket.firmware.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_cors_configuration" "firmware" {
+  bucket = aws_s3_bucket.firmware.id
+
+  cors_rule {
+    allowed_methods = ["PUT"]
+    allowed_origins = var.dashboard_origins
+    allowed_headers = ["*"]
+    expose_headers  = ["ETag"]
+    max_age_seconds = 300
+  }
+}

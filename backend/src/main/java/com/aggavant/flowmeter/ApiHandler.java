@@ -35,10 +35,26 @@ import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
 import software.amazon.awssdk.services.dynamodb.model.UpdateItemRequest;
 import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
 import software.amazon.awssdk.services.iotdataplane.model.PublishRequest;
+import software.amazon.awssdk.services.iot.IotClient;
+import software.amazon.awssdk.services.iot.model.CreateJobRequest;
+import software.amazon.awssdk.services.iot.model.DescribeJobRequest;
+import software.amazon.awssdk.services.iot.model.DescribeThingRequest;
+import software.amazon.awssdk.services.iot.model.JobExecutionsRolloutConfig;
+import software.amazon.awssdk.services.iot.model.ListJobExecutionsForJobRequest;
+import software.amazon.awssdk.services.iot.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.iot.model.TargetSelection;
+import software.amazon.awssdk.services.iot.model.TimeoutConfig;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
+import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
 import java.net.URI;
+import java.time.Duration;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -58,11 +74,16 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private static final int MAX_COMPANIES = 5000;
     private static final int MAX_COMPANY_LOGO_BYTES = 2 * 1024 * 1024;
     private static final int MAX_COMPANY_LOGO_BASE64_LENGTH = ((MAX_COMPANY_LOGO_BYTES + 2) / 3) * 4;
+    private static final int MAX_FIRMWARE_BYTES = 1_900_000;
+    private static final int MAX_FIRMWARE_TARGETS = 50;
     private static final Set<String> COMPANY_LOGO_CONTENT_TYPES =
             Set.of("image/png", "image/jpeg", "image/webp");
     private static final Pattern ID_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,79}");
     private static final Pattern EMAIL_PATTERN = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
     private static final Pattern SIM_PHONE_PATTERN = Pattern.compile("\\+?[0-9][0-9 ()-]{4,30}");
+    private static final Pattern FIRMWARE_VERSION_PATTERN = Pattern.compile(
+            "(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?");
+    private static final Pattern SHA256_PATTERN = Pattern.compile("[a-fA-F0-9]{64}");
 
     private final DynamoDbClient dynamo;
     private final CognitoIdentityProviderClient cognito;
@@ -75,8 +96,11 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private final String deviceParameterCommandsTable;
     private final String userPoolId;
     private final IotDataPlaneClient iotData;
+    private final IotClient iot;
     private final S3Client s3;
+    private final S3Presigner s3Presigner;
     private final String dashboardBucket;
+    private final String firmwareBucket;
 
     public ApiHandler() {
         this(
@@ -95,7 +119,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                         .build(),
                 S3Client.create(),
                 requiredEnv("DASHBOARD_BUCKET"),
-                requiredEnv("DEVICE_PARAMETER_COMMANDS_TABLE"));
+                requiredEnv("DEVICE_PARAMETER_COMMANDS_TABLE"),
+                IotClient.builder().region(Region.of(requiredEnv("AWS_REGION"))).build(),
+                S3Presigner.builder().region(Region.of(requiredEnv("AWS_REGION"))).build(),
+                requiredEnv("FIRMWARE_BUCKET"));
     }
 
     ApiHandler(
@@ -169,6 +196,28 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             S3Client s3,
             String dashboardBucket,
             String deviceParameterCommandsTable) {
+        this(dynamo, cognito, devicesTable, membershipsTable, telemetryTable, alarmsTable,
+                companiesTable, preferencesTable, userPoolId, iotData, s3, dashboardBucket,
+                deviceParameterCommandsTable, null, null, null);
+    }
+
+    ApiHandler(
+            DynamoDbClient dynamo,
+            CognitoIdentityProviderClient cognito,
+            String devicesTable,
+            String membershipsTable,
+            String telemetryTable,
+            String alarmsTable,
+            String companiesTable,
+            String preferencesTable,
+            String userPoolId,
+            IotDataPlaneClient iotData,
+            S3Client s3,
+            String dashboardBucket,
+            String deviceParameterCommandsTable,
+            IotClient iot,
+            S3Presigner s3Presigner,
+            String firmwareBucket) {
         this.dynamo = dynamo;
         this.cognito = cognito;
         this.devicesTable = devicesTable;
@@ -180,8 +229,11 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         this.deviceParameterCommandsTable = deviceParameterCommandsTable;
         this.userPoolId = userPoolId;
         this.iotData = iotData;
+        this.iot = iot;
         this.s3 = s3;
+        this.s3Presigner = s3Presigner;
         this.dashboardBucket = dashboardBucket;
+        this.firmwareBucket = firmwareBucket;
     }
 
     @Override
@@ -250,6 +302,22 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 if ("PATCH".equals(method)) {
                     return updateDevice(event, requirePathId(segments[4], "Device ID"));
                 }
+            }
+            if (segments.length == 5 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "firmware".equals(segments[3])) {
+                requireSuperAdmin(claims);
+                if ("uploads".equals(segments[4]) && "POST".equals(method)) {
+                    return createFirmwareUploadUrl(event);
+                }
+                if ("jobs".equals(segments[4]) && "POST".equals(method)) {
+                    return createFirmwareJob(event);
+                }
+            }
+            if (segments.length == 6 && "v1".equals(segments[1])
+                    && "admin".equals(segments[2]) && "firmware".equals(segments[3])
+                    && "jobs".equals(segments[4]) && "GET".equals(method)) {
+                requireSuperAdmin(claims);
+                return firmwareJobStatus(requirePathId(segments[5], "Job ID"));
             }
             if (segments.length == 4 && "v1".equals(segments[1])
                     && "admin".equals(segments[2]) && "users".equals(segments[3])) {
@@ -446,6 +514,193 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             updateCompanyLogoKey(companyId, logoKey);
         }
         return json(200, Map.of("logoKey", logoKey));
+    }
+
+    private APIGatewayV2HTTPResponse createFirmwareUploadUrl(APIGatewayV2HTTPEvent event) {
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of("version", "sizeBytes", "sha256"));
+        String version = requiredFirmwareVersion(body);
+        int sizeBytes = requiredInteger(body, "sizeBytes", 1, MAX_FIRMWARE_BYTES);
+        String sha256 = requiredSha256(body);
+        if (s3Presigner == null || firmwareBucket == null || firmwareBucket.isBlank()) {
+            throw new IllegalStateException("Firmware storage is not configured");
+        }
+        String key = firmwareKey(version, sha256);
+
+        PutObjectRequest putObject = PutObjectRequest.builder()
+                .bucket(firmwareBucket)
+                .key(key)
+                .contentType("application/octet-stream")
+                .metadata(Map.of("firmware-version", version, "sha256", sha256))
+                .build();
+        var presigned = s3Presigner.presignPutObject(PutObjectPresignRequest.builder()
+                .signatureDuration(Duration.ofMinutes(15))
+                .putObjectRequest(putObject)
+                .build());
+        return json(200, Map.of(
+                "uploadUrl", presigned.url().toString(),
+                "firmwareKey", key,
+                "requiredHeaders", Map.of(
+                        "Content-Type", "application/octet-stream",
+                        "x-amz-meta-firmware-version", version,
+                        "x-amz-meta-sha256", sha256)));
+    }
+
+    private APIGatewayV2HTTPResponse createFirmwareJob(APIGatewayV2HTTPEvent event) {
+        if (iot == null || s3 == null || s3Presigner == null
+                || firmwareBucket == null || firmwareBucket.isBlank()) {
+            throw new IllegalStateException("Firmware update services are not configured");
+        }
+        Map<String, Object> body = requestBody(event);
+        rejectUnknownFields(body, Set.of("version", "firmwareKey", "sha256", "deviceIds"));
+        String version = requiredFirmwareVersion(body);
+        String sha256 = requiredSha256(body);
+        String firmwareKey = requiredString(body, "firmwareKey", 200);
+        if (!firmwareKey.equals(firmwareKey(version, sha256))) {
+            throw new BadRequestException("'firmwareKey' does not match the requested version and checksum");
+        }
+        Object rawDeviceIds = body.get("deviceIds");
+        if (!(rawDeviceIds instanceof List<?> values) || values.isEmpty()
+                || values.size() > MAX_FIRMWARE_TARGETS) {
+            throw new BadRequestException("'deviceIds' must contain 1 to "
+                    + MAX_FIRMWARE_TARGETS + " flowmeters");
+        }
+        Set<String> deviceIds = values.stream().map(value -> {
+            if (!(value instanceof String text) || text.isBlank()) {
+                throw new BadRequestException("'deviceIds' must contain non-empty strings");
+            }
+            return requirePathId(text, "Device ID");
+        }).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        if (deviceIds.size() != values.size()) {
+            throw new BadRequestException("'deviceIds' must not contain duplicates");
+        }
+
+        var firmwareObject = getFirmwareObject(firmwareKey);
+        if (firmwareObject.contentLength() == null
+                || firmwareObject.contentLength() < 1
+                || firmwareObject.contentLength() > MAX_FIRMWARE_BYTES
+                || !version.equals(firmwareObject.metadata().get("firmware-version"))
+                || !sha256.equals(firmwareObject.metadata().get("sha256"))) {
+            throw new BadRequestException("Uploaded firmware is missing or its metadata does not match");
+        }
+
+        List<String> thingArns = new ArrayList<>();
+        for (String deviceId : deviceIds) {
+            Map<String, AttributeValue> device = dynamo.getItem(GetItemRequest.builder()
+                    .tableName(devicesTable)
+                    .key(Map.of("deviceId", stringAttribute(deviceId)))
+                    .consistentRead(true)
+                    .build()).item();
+            if (device == null || device.isEmpty()) {
+                throw new BadRequestException("Flowmeter '" + deviceId + "' is not registered");
+            }
+            if ("inactive".equals(stringValue(device.get("state")))) {
+                throw new BadRequestException("Flowmeter '" + deviceId + "' is inactive");
+            }
+            try {
+                String thingArn = iot.describeThing(DescribeThingRequest.builder()
+                        .thingName(deviceId)
+                        .build()).thingArn();
+                thingArns.add(thingArn);
+            } catch (ResourceNotFoundException e) {
+                throw new BadRequestException(
+                        "AWS IoT Thing '" + deviceId + "' must be provisioned before OTA updates");
+            }
+        }
+
+        var firmwareUrl = s3Presigner.presignGetObject(GetObjectPresignRequest.builder()
+                .signatureDuration(Duration.ofDays(7))
+                .getObjectRequest(GetObjectRequest.builder()
+                        .bucket(firmwareBucket)
+                        .key(firmwareKey)
+                        .build())
+                .build()).url().toString();
+        String jobDocument;
+        try {
+            jobDocument = JSON.writeValueAsString(Map.of(
+                    "firmwareVersion", version,
+                    "firmwareUrl", firmwareUrl,
+                    "sha256", sha256,
+                    "sizeBytes", firmwareObject.contentLength()));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Could not serialize firmware job document", e);
+        }
+
+        String jobId = "fw-" + UUID.randomUUID().toString().replace("-", "");
+        iot.createJob(CreateJobRequest.builder()
+                .jobId(jobId)
+                .targets(thingArns)
+                .targetSelection(TargetSelection.SNAPSHOT)
+                .document(jobDocument)
+                .description("Flowmeter firmware " + version)
+                .jobExecutionsRolloutConfig(JobExecutionsRolloutConfig.builder()
+                        .maximumPerMinute(5)
+                        .build())
+                .timeoutConfig(TimeoutConfig.builder()
+                        .inProgressTimeoutInMinutes(120L)
+                        .build())
+                .build());
+
+        return json(202, Map.of(
+                "jobId", jobId,
+                "version", version,
+                "deviceIds", deviceIds,
+                "status", "QUEUED"));
+    }
+
+    private APIGatewayV2HTTPResponse firmwareJobStatus(String jobId) {
+        if (iot == null) {
+            throw new IllegalStateException("Firmware job service is not configured");
+        }
+        var job = iot.describeJob(DescribeJobRequest.builder().jobId(jobId).build()).job();
+        var executions = iot.listJobExecutionsForJob(ListJobExecutionsForJobRequest.builder()
+                .jobId(jobId)
+                .maxResults(MAX_FIRMWARE_TARGETS)
+                .build()).executionSummaries().stream().map(execution -> {
+                    String thingArn = execution.thingArn();
+                    String deviceId = thingArn.substring(thingArn.lastIndexOf('/') + 1);
+                    return Map.of(
+                            "deviceId", deviceId,
+                            "status", execution.jobExecutionSummary().statusAsString());
+                }).toList();
+        return json(200, Map.of(
+                "jobId", jobId,
+                "status", job.statusAsString(),
+                "executions", executions));
+    }
+
+    private software.amazon.awssdk.services.s3.model.HeadObjectResponse getFirmwareObject(String key) {
+        try {
+            return s3.headObject(HeadObjectRequest.builder()
+                    .bucket(firmwareBucket)
+                    .key(key)
+                    .build());
+        } catch (S3Exception e) {
+            if (e.statusCode() == 404) {
+                throw new BadRequestException("Upload the firmware image before creating its update job");
+            }
+            throw e;
+        }
+    }
+
+    private static String requiredFirmwareVersion(Map<String, Object> body) {
+        String version = requiredString(body, "version", 64);
+        if (!FIRMWARE_VERSION_PATTERN.matcher(version).matches()) {
+            throw new BadRequestException("'version' must be a semantic version such as 1.2.3");
+        }
+        return version;
+    }
+
+    private static String requiredSha256(Map<String, Object> body) {
+        String sha256 = requiredString(body, "sha256", 64).toLowerCase(java.util.Locale.ROOT);
+        if (!SHA256_PATTERN.matcher(sha256).matches()) {
+            throw new BadRequestException("'sha256' must be a 64-character hexadecimal checksum");
+        }
+        return sha256;
+    }
+
+    private static String firmwareKey(String version, String sha256) {
+        return "firmware/" + version + "/" + sha256 + ".bin";
     }
 
     private void updateCompanyLogoKey(String companyId, String logoKey) {

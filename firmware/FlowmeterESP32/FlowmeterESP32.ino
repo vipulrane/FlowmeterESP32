@@ -127,6 +127,7 @@ void publishPendingSummary(uint64_t eventTimeMs)
 void setup()
 {
     Serial.begin(115200);
+    checkFirmwareOtaBoot();
     delay(2000); // Give Serial Monitor time to reconnect
 
     Serial.println();

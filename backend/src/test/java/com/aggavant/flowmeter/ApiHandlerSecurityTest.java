@@ -34,9 +34,18 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateItemResponse;
 import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
 import software.amazon.awssdk.services.iotdataplane.model.PublishRequest;
 import software.amazon.awssdk.services.iotdataplane.model.PublishResponse;
+import software.amazon.awssdk.services.iot.IotClient;
+import software.amazon.awssdk.services.iot.model.CreateJobRequest;
+import software.amazon.awssdk.services.iot.model.CreateJobResponse;
+import software.amazon.awssdk.services.iot.model.DescribeThingResponse;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectResponse;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 import java.lang.reflect.Proxy;
 import java.util.List;
@@ -68,6 +77,122 @@ class ApiHandlerSecurityTest {
 
         assertEquals(401, handler.handleRequest(event, null).getStatusCode());
         assertFalse(databaseCalled.get());
+    }
+
+    @Test
+    void nonSuperAdminCannotStartFirmwareJobsBeforeDatabaseAccess() {
+        AtomicBoolean databaseCalled = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    databaseCalled.set(true);
+                    throw new AssertionError("Firmware job authorization must precede database access");
+                });
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+
+        var response = handler.handleRequest(authorizedRequest(
+                "user-1", "/v1/admin/firmware/jobs", "POST",
+                Map.of("cognito:groups", "[\"EndUser\"]"), "{}"), null);
+
+        assertEquals(403, response.getStatusCode());
+        assertFalse(databaseCalled.get());
+    }
+
+    @Test
+    void firmwareUploadRejectsUnsafeVersionBeforeRequestingAwsServices() {
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    throw new AssertionError("Invalid firmware metadata must be rejected before AWS access");
+                });
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/firmware/uploads", "POST",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"version\":\"../firmware\",\"sizeBytes\":1024,\"sha256\":\""
+                        + "a".repeat(64) + "\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(400, response.getStatusCode());
+        assertTrue(response.getBody().contains("semantic version"));
+    }
+
+    @Test
+    void superAdminCanScheduleVerifiedFirmwareForRegisteredThing() throws Exception {
+        String checksum = "a".repeat(64);
+        String firmwareKey = "firmware/1.2.3/" + checksum + ".bin";
+        Map<String, AttributeValue> device = Map.of(
+                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                "state", AttributeValue.builder().s("active").build());
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(device).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        S3Client s3 = (S3Client) Proxy.newProxyInstance(
+                S3Client.class.getClassLoader(),
+                new Class<?>[] { S3Client.class },
+                (proxy, method, arguments) -> {
+                    if ("headObject".equals(method.getName())) {
+                        return HeadObjectResponse.builder()
+                                .contentLength(1024L)
+                                .metadata(Map.of("firmware-version", "1.2.3", "sha256", checksum))
+                                .build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected S3 operation: " + method.getName());
+                });
+        AtomicReference<CreateJobRequest> createdJob = new AtomicReference<>();
+        IotClient iot = (IotClient) Proxy.newProxyInstance(
+                IotClient.class.getClassLoader(),
+                new Class<?>[] { IotClient.class },
+                (proxy, method, arguments) -> {
+                    if ("describeThing".equals(method.getName())) {
+                        return DescribeThingResponse.builder()
+                                .thingArn("arn:aws:iot:ap-south-1:123456789012:thing/meter-1")
+                                .build();
+                    }
+                    if ("createJob".equals(method.getName())) {
+                        createdJob.set((CreateJobRequest) arguments[0]);
+                        return CreateJobResponse.builder().jobId(createdJob.get().jobId()).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected IoT operation: " + method.getName());
+                });
+        S3Presigner presigner = S3Presigner.builder()
+                .region(Region.AP_SOUTH_1)
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create("test-access-key", "test-secret-key")))
+                .build();
+        try {
+            ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                    "summaries", "alarms", "companies", "preferences", "pool",
+                    null, s3, "dashboard-bucket", "device-parameter-commands",
+                    iot, presigner, "firmware-bucket");
+            APIGatewayV2HTTPEvent event = authorizedRequest(
+                    "admin-1", "/v1/admin/firmware/jobs", "POST",
+                    Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                    "{\"version\":\"1.2.3\",\"firmwareKey\":\"" + firmwareKey
+                            + "\",\"sha256\":\"" + checksum + "\",\"deviceIds\":[\"meter-1\"]}");
+
+            var response = handler.handleRequest(event, null);
+            JsonNode jobDocument = new ObjectMapper().readTree(createdJob.get().document());
+
+            assertEquals(202, response.getStatusCode());
+            assertEquals(List.of("arn:aws:iot:ap-south-1:123456789012:thing/meter-1"),
+                    createdJob.get().targets());
+            assertEquals("1.2.3", jobDocument.path("firmwareVersion").asText());
+            assertEquals(checksum, jobDocument.path("sha256").asText());
+            assertTrue(jobDocument.path("firmwareUrl").asText().startsWith("https://"));
+            assertEquals(1024, jobDocument.path("sizeBytes").asInt());
+        } finally {
+            presigner.close();
+        }
     }
 
     @Test

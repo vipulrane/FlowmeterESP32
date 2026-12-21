@@ -352,6 +352,45 @@ resource "aws_iot_policy" "meter" {
         Condition = {
           Bool = { "iot:Connection.Thing.IsAttached" = "true" }
         }
+      },
+      {
+        Effect = "Allow"
+        Action = ["iot:Publish"]
+        Resource = [
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update"
+        ]
+        Condition = {
+          Bool = { "iot:Connection.Thing.IsAttached" = "true" }
+        }
+      },
+      {
+        Effect = "Allow"
+        Action = ["iot:Subscribe"]
+        Resource = [
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/notify-next",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next/accepted",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next/rejected",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update/accepted",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update/rejected"
+        ]
+        Condition = {
+          Bool = { "iot:Connection.Thing.IsAttached" = "true" }
+        }
+      },
+      {
+        Effect = "Allow"
+        Action = ["iot:Receive"]
+        Resource = [
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/notify-next",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next/accepted",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next/rejected",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update/accepted",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update/rejected"
+        ]
+        Condition = {
+          Bool = { "iot:Connection.Thing.IsAttached" = "true" }
+        }
       }
     ]
   })

@@ -15,6 +15,9 @@
 /** Configures TLS certificates, NTP clock sync, and the AWS IoT MQTT endpoint/callback. */
 void initAwsMqtt();
 
+/** Checks a pending OTA boot and rolls back an unconfirmed image when possible. */
+void checkFirmwareOtaBoot();
+
 /** Maintains the active MQTT session and triggers automatic reconnection when disconnected. */
 void handleAwsMqtt();
 

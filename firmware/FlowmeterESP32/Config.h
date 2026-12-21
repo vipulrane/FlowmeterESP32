@@ -1,6 +1,12 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
+#ifndef FLOWMETER_FIRMWARE_VERSION
+#define FLOWMETER_FIRMWARE_VERSION "1.0.0"
+#endif
+
+#define FLOWMETER_MAX_FIRMWARE_BYTES 1900000UL
+
 // -----------------------------
 // WiFi Configuration
 // -----------------------------

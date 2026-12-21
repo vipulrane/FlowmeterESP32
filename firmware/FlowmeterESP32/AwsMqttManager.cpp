@@ -6,6 +6,7 @@
  * subscribes to settings/Wi-Fi commands, and publishes 10-second telemetry summaries.
  */
 #include "AwsMqttManager.h"
+#include "Config.h"
 #include "Secrets.h"
 #include "FlowmeterData.h"
 #include "DeviceConfig.h"
@@ -13,8 +14,17 @@
 
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
+#include <Preferences.h>
+#include <Update.h>
+#include <esp_ota_ops.h>
+#include <esp_partition.h>
+#include <mbedtls/sha256.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 #ifndef AWS_IOT_SUMMARY_TOPIC
@@ -29,6 +39,8 @@ static WiFiClientSecure net;
 static PubSubClient client(net);
 
 static unsigned long lastReconnectAttempt = 0;
+static unsigned long pendingOtaBootStartedAt = 0;
+static bool otaExecutionActive = false;
 
 #include "WifiManager.h"
 
@@ -102,6 +114,494 @@ static String dynamoSummaryTopic()
     return prefix + dynamoRuleName + source.substring(ruleEnd);
 }
 
+namespace
+{
+const char *OTA_PREFERENCES_NAMESPACE = "fwota";
+const unsigned long OTA_BOOT_CONFIRM_TIMEOUT_MS = 15UL * 60UL * 1000UL;
+const uint8_t OTA_MAX_BOOT_ATTEMPTS = 3;
+
+String firmwareJobsPrefix()
+{
+    return String("$aws/things/") + THINGNAME + "/jobs/";
+}
+
+bool readPendingFirmwareJob(
+    String &jobId, String &version, String &result, uint32_t &previousPartitionAddress)
+{
+    Preferences preferences;
+    if (!preferences.begin(OTA_PREFERENCES_NAMESPACE, true))
+    {
+        return false;
+    }
+    jobId = preferences.getString("jobId", "");
+    version = preferences.getString("version", "");
+    result = preferences.getString("result", "");
+    previousPartitionAddress = preferences.getUInt("prevAddr", 0);
+    preferences.end();
+    return jobId.length() > 0;
+}
+
+bool savePendingFirmwareJob(const String &jobId, const String &version, uint32_t previousPartitionAddress)
+{
+    Preferences preferences;
+    if (!preferences.begin(OTA_PREFERENCES_NAMESPACE, false))
+    {
+        return false;
+    }
+    preferences.remove("result");
+    bool saved = preferences.putString("jobId", jobId) > 0
+            && preferences.putString("version", version) > 0
+            && preferences.putUInt("prevAddr", previousPartitionAddress) > 0
+            && preferences.putUInt("attempts", 0) > 0;
+    preferences.end();
+    return saved;
+}
+
+void savePendingFirmwareResult(const String &result)
+{
+    Preferences preferences;
+    if (preferences.begin(OTA_PREFERENCES_NAMESPACE, false))
+    {
+        preferences.putString("result", result);
+        preferences.end();
+    }
+}
+
+void clearPendingFirmwareJob()
+{
+    Preferences preferences;
+    if (preferences.begin(OTA_PREFERENCES_NAMESPACE, false))
+    {
+        preferences.clear();
+        preferences.end();
+    }
+    pendingOtaBootStartedAt = 0;
+}
+
+const esp_partition_t *findAppPartition(uint32_t address)
+{
+    esp_partition_iterator_t iterator =
+            esp_partition_find(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, nullptr);
+    while (iterator != nullptr)
+    {
+        const esp_partition_t *partition = esp_partition_get(iterator);
+        if (partition != nullptr && partition->address == address)
+        {
+            static esp_partition_t matchingPartition;
+            matchingPartition = *partition;
+            esp_partition_iterator_release(iterator);
+            return &matchingPartition;
+        }
+        iterator = esp_partition_next(iterator);
+    }
+    return nullptr;
+}
+
+bool rollbackPendingFirmware(const String &jobId, uint32_t previousPartitionAddress)
+{
+    const esp_partition_t *previousPartition = findAppPartition(previousPartitionAddress);
+    if (previousPartition == nullptr)
+    {
+        Serial.println("OTA rollback unavailable: previous application partition was not found.");
+        return false;
+    }
+    savePendingFirmwareResult("FAILED");
+    esp_err_t error = esp_ota_set_boot_partition(previousPartition);
+    if (error != ESP_OK)
+    {
+        Serial.printf("OTA rollback failed: %s\n", esp_err_to_name(error));
+        return false;
+    }
+    Serial.printf("Rolling back unconfirmed firmware job %s.\n", jobId.c_str());
+    delay(500);
+    ESP.restart();
+    return true;
+}
+
+bool publishFirmwareJobUpdate(
+    const String &jobId, const char *status, const String &phase, const String &version)
+{
+    if (!client.connected() || jobId.length() == 0)
+    {
+        return false;
+    }
+    JsonDocument document;
+    document["status"] = status;
+    document["statusDetails"]["phase"] = phase;
+    document["statusDetails"]["firmwareVersion"] = version;
+    char payload[384];
+    serializeJson(document, payload, sizeof(payload));
+    const String topic = firmwareJobsPrefix() + jobId + "/update";
+    return client.publish(topic.c_str(), payload);
+}
+
+void requestNextFirmwareJob()
+{
+    String pendingJobId;
+    String pendingVersion;
+    String pendingResult;
+    uint32_t previousPartitionAddress = 0;
+    if (!client.connected() || otaExecutionActive
+            || readPendingFirmwareJob(
+                    pendingJobId, pendingVersion, pendingResult, previousPartitionAddress))
+    {
+        return;
+    }
+
+    JsonDocument request;
+    request["clientToken"] = String("flowmeter-") + String(millis());
+    char payload[96];
+    serializeJson(request, payload, sizeof(payload));
+    const String topic = firmwareJobsPrefix() + "start-next";
+    if (!client.publish(topic.c_str(), payload))
+    {
+        Serial.println("Could not request the next AWS IoT firmware job.");
+    }
+}
+
+bool validFirmwareChecksum(const String &checksum)
+{
+    if (checksum.length() != 64) return false;
+    for (size_t i = 0; i < checksum.length(); i++)
+    {
+        if (!isxdigit(checksum[i])) return false;
+    }
+    return true;
+}
+
+bool installFirmwareFromUrl(
+    const String &jobId, const String &version, const String &url,
+    const String &expectedChecksum, uint32_t expectedSize)
+{
+    if (!url.startsWith("https://") || url.length() > 2048
+            || !validFirmwareChecksum(expectedChecksum)
+            || expectedSize == 0 || expectedSize > FLOWMETER_MAX_FIRMWARE_BYTES)
+    {
+        Serial.println("Rejected invalid OTA manifest.");
+        return false;
+    }
+
+    WiFiClientSecure otaClient;
+    otaClient.setCACert(AWS_CERT_CA);
+    HTTPClient http;
+    http.setTimeout(30000);
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    if (!http.begin(otaClient, url))
+    {
+        Serial.println("Could not initialize the HTTPS firmware download.");
+        return false;
+    }
+
+    int responseCode = http.GET();
+    int contentLength = http.getSize();
+    if (responseCode != HTTP_CODE_OK || contentLength <= 0
+            || static_cast<uint32_t>(contentLength) != expectedSize
+            || static_cast<uint32_t>(contentLength) > FLOWMETER_MAX_FIRMWARE_BYTES)
+    {
+        Serial.printf("Firmware download rejected (HTTP %d, bytes %d).\n",
+                responseCode, contentLength);
+        http.end();
+        return false;
+    }
+
+    if (!Update.begin(static_cast<size_t>(contentLength), U_FLASH))
+    {
+        Serial.println("Firmware does not fit the active OTA partition.");
+        http.end();
+        return false;
+    }
+
+    mbedtls_sha256_context shaContext;
+    mbedtls_sha256_init(&shaContext);
+    if (mbedtls_sha256_starts(&shaContext, 0) != 0)
+    {
+        mbedtls_sha256_free(&shaContext);
+        Update.abort();
+        http.end();
+        return false;
+    }
+
+    auto *stream = http.getStreamPtr();
+    stream->setTimeout(30000);
+    uint8_t buffer[1024];
+    uint32_t received = 0;
+    unsigned long lastProgressAt = millis();
+    bool transferOk = true;
+    while (received < expectedSize)
+    {
+        int available = stream->available();
+        if (available > 0)
+        {
+            size_t chunkSize = min(
+                    static_cast<size_t>(available),
+                    min(sizeof(buffer), static_cast<size_t>(expectedSize - received)));
+            size_t bytesRead = stream->readBytes(buffer, chunkSize);
+            if (bytesRead == 0
+                    || Update.write(buffer, bytesRead) != bytesRead
+                    || mbedtls_sha256_update(&shaContext, buffer, bytesRead) != 0)
+            {
+                transferOk = false;
+                break;
+            }
+            received += static_cast<uint32_t>(bytesRead);
+            lastProgressAt = millis();
+        }
+        else if (!http.connected() || millis() - lastProgressAt > 180000UL)
+        {
+            transferOk = false;
+            break;
+        }
+        else
+        {
+            delay(10);
+        }
+    }
+
+    uint8_t digest[32];
+    if (!transferOk || received != expectedSize
+            || mbedtls_sha256_finish(&shaContext, digest) != 0)
+    {
+        mbedtls_sha256_free(&shaContext);
+        Update.abort();
+        http.end();
+        Serial.println("Firmware download was interrupted or incomplete.");
+        return false;
+    }
+    mbedtls_sha256_free(&shaContext);
+
+    char actualChecksum[65];
+    for (size_t i = 0; i < sizeof(digest); i++)
+    {
+        snprintf(actualChecksum + (i * 2), 3, "%02x", digest[i]);
+    }
+    actualChecksum[64] = '\0';
+    String normalizedChecksum = expectedChecksum;
+    normalizedChecksum.toLowerCase();
+    if (normalizedChecksum != actualChecksum)
+    {
+        Update.abort();
+        http.end();
+        Serial.println("Firmware checksum did not match the AWS IoT job.");
+        return false;
+    }
+
+    const esp_partition_t *currentPartition = esp_ota_get_running_partition();
+    if (currentPartition == nullptr
+            || !savePendingFirmwareJob(jobId, version, currentPartition->address))
+    {
+        Update.abort();
+        http.end();
+        Serial.println("Could not persist OTA boot confirmation state.");
+        return false;
+    }
+    if (!Update.end() || !Update.isFinished())
+    {
+        clearPendingFirmwareJob();
+        http.end();
+        Serial.println("ESP32 rejected the completed firmware image.");
+        return false;
+    }
+
+    http.end();
+    Serial.printf("Firmware %s installed; rebooting to confirm the new image.\n", version.c_str());
+    delay(500);
+    ESP.restart();
+    return true;
+}
+
+void failFirmwareJob(const String &jobId, const String &message, const char *status = "FAILED")
+{
+    Serial.println(message);
+    publishFirmwareJobUpdate(jobId, status, message, "");
+    otaExecutionActive = false;
+}
+
+void confirmPendingFirmwareJob(const String &jobId, const String &result)
+{
+    String pendingJobId;
+    String pendingVersion;
+    String pendingResult;
+    uint32_t previousPartitionAddress = 0;
+    if (!readPendingFirmwareJob(
+                pendingJobId, pendingVersion, pendingResult, previousPartitionAddress)
+            || pendingJobId != jobId)
+    {
+        return;
+    }
+
+    if (result == pendingResult && result == "SUCCEEDED")
+    {
+        esp_err_t error = esp_ota_mark_app_valid_cancel_rollback();
+        if (error != ESP_OK)
+        {
+            Serial.printf("OTA bootloader confirmation was unavailable: %s\n", esp_err_to_name(error));
+        }
+    }
+    clearPendingFirmwareJob();
+    otaExecutionActive = false;
+    requestNextFirmwareJob();
+}
+
+void publishPendingFirmwareResult()
+{
+    String jobId;
+    String version;
+    String result;
+    uint32_t previousPartitionAddress = 0;
+    if (!readPendingFirmwareJob(jobId, version, result, previousPartitionAddress))
+    {
+        return;
+    }
+    if (result != "SUCCEEDED" && result != "FAILED")
+    {
+        result = version == FLOWMETER_FIRMWARE_VERSION ? "SUCCEEDED" : "FAILED";
+        savePendingFirmwareResult(result);
+    }
+
+    const String responseTopic = firmwareJobsPrefix() + jobId + "/update/accepted";
+    const String rejectedTopic = firmwareJobsPrefix() + jobId + "/update/rejected";
+    client.subscribe(responseTopic.c_str());
+    client.subscribe(rejectedTopic.c_str());
+    publishFirmwareJobUpdate(
+            jobId,
+            result.c_str(),
+            result == "SUCCEEDED" ? "boot-confirmed" : "rolled-back",
+            version);
+}
+
+void handleFirmwareJobMessage(const char *topic, const char *message)
+{
+    const String topicValue(topic);
+    const String prefix = firmwareJobsPrefix();
+    if (topicValue == prefix + "notify-next")
+    {
+        requestNextFirmwareJob();
+        return;
+    }
+
+    String pendingJobId;
+    String pendingVersion;
+    String pendingResult;
+    uint32_t previousPartitionAddress = 0;
+    if (readPendingFirmwareJob(
+                pendingJobId, pendingVersion, pendingResult, previousPartitionAddress))
+    {
+        const String acceptedTopic = prefix + pendingJobId + "/update/accepted";
+        const String rejectedTopic = prefix + pendingJobId + "/update/rejected";
+        if (topicValue == acceptedTopic)
+        {
+            confirmPendingFirmwareJob(pendingJobId, pendingResult);
+            return;
+        }
+        if (topicValue == rejectedTopic)
+        {
+            JsonDocument response;
+            if (deserializeJson(response, message) == DeserializationError::Ok
+                    && response["executionState"]["status"].as<String>() == pendingResult)
+            {
+                confirmPendingFirmwareJob(pendingJobId, pendingResult);
+            }
+            else
+            {
+                Serial.println("AWS IoT rejected the firmware result update; it will be retried.");
+            }
+            return;
+        }
+    }
+
+    const String startAcceptedTopic = prefix + "start-next/accepted";
+    const String startRejectedTopic = prefix + "start-next/rejected";
+    if (topicValue == startRejectedTopic)
+    {
+        otaExecutionActive = false;
+        Serial.println("AWS IoT rejected the request for the next firmware job.");
+        return;
+    }
+    if (topicValue != startAcceptedTopic)
+    {
+        return;
+    }
+
+    JsonDocument response;
+    if (deserializeJson(response, message) != DeserializationError::Ok)
+    {
+        otaExecutionActive = false;
+        Serial.println("Could not parse AWS IoT firmware job response.");
+        return;
+    }
+    JsonObject execution = response["execution"].as<JsonObject>();
+    if (execution.isNull())
+    {
+        otaExecutionActive = false;
+        return;
+    }
+
+    String jobId = execution["jobId"] | "";
+    String targetThingName = execution["thingName"] | "";
+    JsonObject jobDocument = execution["jobDocument"].as<JsonObject>();
+    String version = jobDocument["firmwareVersion"] | "";
+    String firmwareUrl = jobDocument["firmwareUrl"] | "";
+    String checksum = jobDocument["sha256"] | "";
+    uint32_t sizeBytes = jobDocument["sizeBytes"] | 0;
+    if (jobId.length() == 0 || targetThingName != THINGNAME || version.length() == 0
+            || jobDocument.isNull())
+    {
+        failFirmwareJob(jobId, "Rejected malformed or mismatched firmware job.", "REJECTED");
+        return;
+    }
+
+    otaExecutionActive = true;
+    if (!installFirmwareFromUrl(jobId, version, firmwareUrl, checksum, sizeBytes))
+    {
+        failFirmwareJob(jobId, "Firmware download or verification failed.");
+    }
+}
+}
+
+void checkFirmwareOtaBoot()
+{
+    String jobId;
+    String version;
+    String result;
+    uint32_t previousPartitionAddress = 0;
+    if (!readPendingFirmwareJob(jobId, version, result, previousPartitionAddress))
+    {
+        return;
+    }
+
+    const esp_partition_t *runningPartition = esp_ota_get_running_partition();
+    if (result == "FAILED")
+    {
+        pendingOtaBootStartedAt = millis();
+        return;
+    }
+    if (version != FLOWMETER_FIRMWARE_VERSION)
+    {
+        if (runningPartition != nullptr && runningPartition->address != previousPartitionAddress)
+        {
+            rollbackPendingFirmware(jobId, previousPartitionAddress);
+        }
+        savePendingFirmwareResult("FAILED");
+        pendingOtaBootStartedAt = millis();
+        Serial.println("OTA image version did not match its job; reporting failure.");
+        return;
+    }
+
+    Preferences preferences;
+    if (preferences.begin(OTA_PREFERENCES_NAMESPACE, false))
+    {
+        uint32_t attempts = preferences.getUInt("attempts", 0) + 1;
+        preferences.putUInt("attempts", attempts);
+        preferences.end();
+        if (attempts >= OTA_MAX_BOOT_ATTEMPTS)
+        {
+            rollbackPendingFirmware(jobId, previousPartitionAddress);
+            return;
+        }
+    }
+    pendingOtaBootStartedAt = millis();
+}
+
 /**
  * @brief Handles incoming AWS IoT MQTT JSON payloads: supports remote Wi-Fi reset/switch
  *        (`reset_wifi`, `wifi_ssid`/`wifi_password`) and Modbus writes (`min_flow_rate`,
@@ -118,6 +618,12 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
     char message[length + 1];
     memcpy(message, payload, length);
     message[length] = '\0';
+
+    if (strncmp(topic, "$aws/things/", 12) == 0)
+    {
+        handleFirmwareJobMessage(topic, message);
+        return;
+    }
 
     // Parse JSON
     JsonDocument doc;
@@ -328,8 +834,15 @@ static bool connectAWS()
         Serial.print("Subscribed to topic: ");
         Serial.println(settingsTopic);
 
+        const String jobTopic = firmwareJobsPrefix();
+        client.subscribe((jobTopic + "notify-next").c_str());
+        client.subscribe((jobTopic + "start-next/accepted").c_str());
+        client.subscribe((jobTopic + "start-next/rejected").c_str());
+
         // Publish online status
         publishStatus("{\"status\":\"online\"}");
+        publishPendingFirmwareResult();
+        requestNextFirmwareJob();
         return true;
     }
     else
@@ -361,7 +874,7 @@ void initAwsMqtt()
     // Configure PubSubClient
     client.setServer(AWS_IOT_ENDPOINT, 8883);
     client.setCallback(messageHandler);
-    client.setBufferSize(1024); // Ensure buffer is large enough for JSON payloads
+    client.setBufferSize(4096); // Job responses include a time-limited S3 URL.
     client.setSocketTimeout(30);
     client.setKeepAlive(60);
 
@@ -379,6 +892,20 @@ bool isAwsMqttConnected()
 /** Pumps the MQTT client loop or attempts non-blocking reconnection every 5 seconds when online. */
 void handleAwsMqtt()
 {
+    if (pendingOtaBootStartedAt != 0
+            && millis() - pendingOtaBootStartedAt > OTA_BOOT_CONFIRM_TIMEOUT_MS)
+    {
+        String jobId;
+        String version;
+        String result;
+        uint32_t previousPartitionAddress = 0;
+        if (readPendingFirmwareJob(jobId, version, result, previousPartitionAddress)
+                && result != "FAILED" && version == FLOWMETER_FIRMWARE_VERSION)
+        {
+            rollbackPendingFirmware(jobId, previousPartitionAddress);
+        }
+    }
+
     if (!client.connected())
     {
         unsigned long now = millis();
