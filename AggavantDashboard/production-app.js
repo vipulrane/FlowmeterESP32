@@ -1078,7 +1078,6 @@
       showDeviceId ? '<span class="device-id">' + escapeHtml(id) + "</span>" : "",
       '</div><div class="device-connection-group"><span class="status-pill ', statusClass, '">', status,
       "</span>", deviceConnectionMarkup(reading, online), "</div></div>",
-      '<div class="device-company">', escapeHtml(device.companyName || device.companyId || "—"), "</div>",
       '<div class="device-location">⌖ ', escapeHtml(device.plant || "Location not set"), "</div>",
       simExpiryNoticeMarkup(device),
       '<div class="device-reading"><div class="reading-value">', flow,
