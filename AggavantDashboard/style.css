@@ -383,7 +383,10 @@ button { cursor: pointer; }
 .firmware-update-form input[type="file"] { min-height: 35px; }
 .firmware-update-form select[multiple] { height: 112px; min-height: 112px; }
 .firmware-update-form .firmware-catalog-select { height:112px; min-height:112px; padding:6px; }
-.firmware-update-form .button { align-self: center; justify-self: end; max-width: 280px; min-height: 40px; width: 100%; }
+.firmware-update-form .button { align-self: center; justify-self: end; max-width: 115px; min-height: 40px; width: 100%; }
+.firmware-upload-feedback { font-size: 10px; line-height: 1.4; margin: 0; overflow-wrap: anywhere; }
+.firmware-upload-feedback:empty { display: none; }
+.firmware-upload-feedback.success { color: #16834a; }
 .firmware-update-panel > .production-note { background: #f7faff; border: 1px solid #e4ecf8; border-left: 3px solid #0872eb; border-radius: 7px; line-height: 1.55; margin: 0 16px 16px; overflow-wrap: anywhere; padding: 11px 13px; }
 .firmware-job-status { border-top: 1px solid #e8edf5; color: #40577f; font-size: 11px; margin-top: 6px; padding: 12px 14px; }
 .firmware-job-status ul { display: flex; flex-wrap: wrap; gap: 8px 18px; list-style: none; margin: 8px 0 0; padding: 0; }
