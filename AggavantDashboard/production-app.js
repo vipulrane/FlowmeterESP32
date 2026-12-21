@@ -1237,7 +1237,8 @@
     }).join("");
 
     return [
-      '<svg viewBox="0 0 ', width, " ", height, '" role="img" aria-label="Recent flow readings for ',
+      '<svg viewBox="0 0 ', width, " ", height,
+      '" preserveAspectRatio="none" role="img" aria-label="Recent flow readings for ',
       escapeHtml(device.name || device.deviceId), '">',
       "<defs><linearGradient id=\"liveFlowFill\" x1=\"0\" x2=\"0\" y1=\"0\" y2=\"1\">",
       '<stop stop-color="#1776f2"/><stop offset="1" stop-color="#1776f2" stop-opacity="0"/>',
