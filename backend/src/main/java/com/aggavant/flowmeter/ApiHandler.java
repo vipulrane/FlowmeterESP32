@@ -1267,11 +1267,82 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         validateRecentRange(from, to);
         TelemetryPage page = queryTelemetry(deviceId, from, to, MAX_HISTORY_ITEMS, true);
         Map<String, Object> response = new HashMap<>();
-        response.put("items", page.items());
+        response.put("items", page.items().stream()
+                .map(ApiHandler::toReportTelemetryItem)
+                .toList());
+        response.put("summary", telemetrySummary(page.items()));
         if (page.nextFrom() != null) {
             response.put("nextFrom", page.nextFrom());
         }
         return json(200, response);
+    }
+
+    private static Map<String, Object> toReportTelemetryItem(Map<String, Object> item) {
+        Map<String, Object> result = new HashMap<>();
+        copyIfPresent(item, result, "timestamp");
+        Object currentFlowRate = item.get("currentFlowRate");
+        if (finiteNumber(currentFlowRate) == null) {
+            currentFlowRate = item.get("avgFlowRate");
+        }
+        if (currentFlowRate != null) result.put("currentFlowRate", currentFlowRate);
+        copyIfPresent(item, result, "totalizer");
+        copyIfPresent(item, result, "flowUnit");
+        copyIfPresent(item, result, "volumeUnit");
+        return result;
+    }
+
+    private static Map<String, Object> telemetrySummary(List<Map<String, Object>> items) {
+        double flowTotal = 0;
+        double peakFlowRate = Double.NEGATIVE_INFINITY;
+        double recordedVolume = 0;
+        int flowCount = 0;
+        boolean volumeComplete = !items.isEmpty();
+        Object volumeUnit = null;
+
+        for (Map<String, Object> item : items) {
+            Double currentFlowRate = finiteNumber(item.get("currentFlowRate"));
+            if (currentFlowRate == null) currentFlowRate = finiteNumber(item.get("avgFlowRate"));
+            if (currentFlowRate != null) {
+                flowTotal += currentFlowRate;
+                flowCount++;
+                Double maxFlowRate = finiteNumber(item.get("maxFlowRate"));
+                peakFlowRate = Math.max(peakFlowRate,
+                        maxFlowRate == null ? currentFlowRate : maxFlowRate);
+            }
+
+            Double delta = finiteNumber(item.get("totalizerDelta"));
+            if ("legacy_single_sample".equals(item.get("dataQuality"))
+                    || delta == null || delta < 0) {
+                volumeComplete = false;
+            } else {
+                recordedVolume += delta;
+            }
+            if (volumeUnit == null) volumeUnit = item.get("volumeUnit");
+        }
+
+        Map<String, Object> summary = new HashMap<>();
+        summary.put("flowTotal", flowTotal);
+        summary.put("flowCount", flowCount);
+        if (peakFlowRate != Double.NEGATIVE_INFINITY) {
+            summary.put("peakFlowRate", peakFlowRate);
+        }
+        summary.put("volumeComplete", volumeComplete);
+        if (volumeComplete) summary.put("recordedVolume", recordedVolume);
+        if (volumeUnit != null) summary.put("volumeUnit", volumeUnit);
+        return summary;
+    }
+
+    private static void copyIfPresent(
+            Map<String, Object> source, Map<String, Object> target, String field) {
+        if (source.containsKey(field) && source.get(field) != null) {
+            target.put(field, source.get(field));
+        }
+    }
+
+    private static Double finiteNumber(Object value) {
+        if (!(value instanceof Number number)) return null;
+        double result = number.doubleValue();
+        return Double.isFinite(result) ? result : null;
     }
 
     private APIGatewayV2HTTPResponse alarms(APIGatewayV2HTTPEvent event, String deviceId) {

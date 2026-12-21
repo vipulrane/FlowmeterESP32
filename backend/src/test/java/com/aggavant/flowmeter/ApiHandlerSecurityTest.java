@@ -5,6 +5,8 @@ import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent.Reques
 import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent.RequestContext.Authorizer;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent.RequestContext.Authorizer.JWT;
 import com.amazonaws.services.lambda.runtime.events.APIGatewayV2HTTPEvent.RequestContext.Http;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.cognitoidentityprovider.CognitoIdentityProviderClient;
 import software.amazon.awssdk.services.cognitoidentityprovider.model.AdminAddUserToGroupRequest;
@@ -137,6 +139,60 @@ class ApiHandlerSecurityTest {
 
         assertEquals(403, response.getStatusCode());
         assertFalse(telemetryQueried.get());
+    }
+
+    @Test
+    void telemetryHistoryReturnsReportFieldsAndAggregatedMetricsOnly() throws Exception {
+        long now = System.currentTimeMillis();
+        long timestamp = now - 1_000;
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build())).build();
+                    }
+                    if ("query".equals(method.getName())) {
+                        return QueryResponse.builder().items(List.of(Map.of(
+                                "timestamp", AttributeValue.builder().n(Long.toString(timestamp)).build(),
+                                "avgFlowRate", AttributeValue.builder().n("1.25").build(),
+                                "maxFlowRate", AttributeValue.builder().n("1.5").build(),
+                                "totalizer", AttributeValue.builder().n("420.5").build(),
+                                "totalizerDelta", AttributeValue.builder().n("0.25").build(),
+                                "dataQuality", AttributeValue.builder().s("complete").build(),
+                                "flowUnit", AttributeValue.builder().n("2").build(),
+                                "volumeUnit", AttributeValue.builder().n("7").build(),
+                                "networkType", AttributeValue.builder().s("cellular").build()))).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/devices/meter-1/telemetry", "GET",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"), null);
+        event.setQueryStringParameters(Map.of(
+                "from", Long.toString(timestamp - 1),
+                "to", Long.toString(now)));
+
+        var response = handler.handleRequest(event, null);
+        JsonNode body = new ObjectMapper().readTree(response.getBody());
+        JsonNode item = body.path("items").get(0);
+
+        assertEquals(200, response.getStatusCode());
+        assertEquals(5, item.size());
+        assertEquals(timestamp, item.path("timestamp").asLong());
+        assertEquals(1.25, item.path("currentFlowRate").asDouble());
+        assertEquals(420.5, item.path("totalizer").asDouble());
+        assertFalse(item.has("maxFlowRate"));
+        assertFalse(item.has("totalizerDelta"));
+        assertFalse(item.has("dataQuality"));
+        assertFalse(item.has("networkType"));
+        assertEquals(1.25, body.path("summary").path("flowTotal").asDouble());
+        assertEquals(1, body.path("summary").path("flowCount").asInt());
+        assertEquals(1.5, body.path("summary").path("peakFlowRate").asDouble());
+        assertEquals(0.25, body.path("summary").path("recordedVolume").asDouble());
     }
 
     @Test

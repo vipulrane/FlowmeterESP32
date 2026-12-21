@@ -705,29 +705,57 @@
 
     Promise.all(list.map(function (device) {
       var id = String(device.deviceId || "");
-      return id ? fetchHistoryRecords(id, "telemetry", range.from, range.to) : [];
+      return id
+        ? fetchHistoryRecords(id, "telemetry", range.from, range.to)
+        : Promise.resolve({ items: [], summary: null });
     })).then(function (results) {
       if (requestId !== todayFlowState.requestId || companyId !== companySelect.value) return;
 
-      var items = [].concat.apply([], results);
+      var items = [].concat.apply([], results.map(function (result) {
+        return result.items;
+      }));
       var validItems = items.filter(function (item) {
         return Number(item.timestamp) >= range.from && Number(item.timestamp) <= range.to;
       });
       var units = Array.from(new Set(validItems.map(function (item) {
         return volumeUnit(item.volumeUnit);
       })));
-      var deltasAreComplete = validItems.length > 0 && validItems.every(function (item) {
-        return item.dataQuality !== "legacy_single_sample" &&
-          item.totalizerDelta != null && item.totalizerDelta !== "" &&
-          Number.isFinite(Number(item.totalizerDelta)) &&
-          Number(item.totalizerDelta) >= 0;
+      var deltasAreComplete = validItems.length > 0;
+      var recordedVolume = 0;
+      results.forEach(function (result) {
+        var deviceItems = result.items.filter(function (item) {
+          return Number(item.timestamp) >= range.from && Number(item.timestamp) <= range.to;
+        });
+        if (deviceItems.length === 0) return;
+
+        if (result.summary) {
+          if (result.summary.volumeComplete !== true ||
+              !Number.isFinite(Number(result.summary.recordedVolume))) {
+            deltasAreComplete = false;
+            return;
+          }
+          recordedVolume += Number(result.summary.recordedVolume);
+          return;
+        }
+
+        var deviceDeltasAreComplete = deviceItems.every(function (item) {
+          return item.dataQuality !== "legacy_single_sample" &&
+            item.totalizerDelta != null && item.totalizerDelta !== "" &&
+            Number.isFinite(Number(item.totalizerDelta)) &&
+            Number(item.totalizerDelta) >= 0;
+        });
+        if (!deviceDeltasAreComplete) {
+          deltasAreComplete = false;
+          return;
+        }
+        recordedVolume += deviceItems.reduce(function (sum, item) {
+          return sum + Number(item.totalizerDelta);
+        }, 0);
       });
 
       if (deltasAreComplete && units.length === 1) {
         if (units[0] !== "Unknown volume unit") {
-          todayFlowState.total = validItems.reduce(function (sum, item) {
-            return sum + Number(item.totalizerDelta);
-          }, 0);
+          todayFlowState.total = recordedVolume;
           todayFlowState.unit = units[0];
         } else {
           todayFlowState.error = "A volume unit is not recognized.";
@@ -858,7 +886,7 @@
 
     var values = [];
     samples.forEach(function (sample) {
-      values.push(sample.currentFlowRate, sample.maximumFlowRate);
+      values.push(sample.currentFlowRate);
     });
     var minimum = Math.min.apply(null, values);
     var maximum = Math.max.apply(null, values);
@@ -882,9 +910,6 @@
     };
     var flowPoints = samples.map(function (sample, index) {
       return x(index) + "," + y(sample.currentFlowRate);
-    }).join(" ");
-    var maximumPoints = samples.map(function (sample, index) {
-      return x(index) + "," + y(sample.maximumFlowRate);
     }).join(" ");
     var timeFormatter = new Intl.DateTimeFormat("en-IN", {
       hour: "2-digit",
@@ -911,17 +936,14 @@
     var points = samples.map(function (sample, index) {
       var tooltip = escapeHtml([
         timeFormatter.format(new Date(sample.timestamp)),
-        "Current flow: " + formatNumber(sample.currentFlowRate, 2) + " " + unit,
-        "Interval peak: " + formatNumber(sample.maximumFlowRate, 2) + " " + unit
+        "Current flow: " + formatNumber(sample.currentFlowRate, 2) + " " + unit
       ].join("\n"));
       var title = "<title>" + tooltip + "</title>";
       return [
         '<circle class="chart-dot" cx="' + x(index) + '" cy="' +
           y(sample.currentFlowRate) + '" r="2.5"/>',
         '<circle class="chart-hit-target" cx="' + x(index) + '" cy="' +
-          y(sample.currentFlowRate) + '" r="8">' + title + "</circle>",
-        '<circle class="chart-hit-target" cx="' + x(index) + '" cy="' +
-          y(sample.maximumFlowRate) + '" r="8">' + title + "</circle>"
+          y(sample.currentFlowRate) + '" r="8">' + title + "</circle>"
       ].join("");
     }).join("");
 
@@ -934,7 +956,6 @@
       grid,
       '<polygon class="chart-area" fill="url(#liveFlowFill)" points="',
       left, ",", top + innerHeight, " ", flowPoints, " ", left + innerWidth, ",", top + innerHeight, '"/>',
-      '<polyline class="chart-line secondary" points="', maximumPoints, '"/>',
       '<polyline class="chart-line" points="', flowPoints, '"/>',
       points,
       labels,
@@ -1122,15 +1143,12 @@
       if (!Number.isFinite(timestamp) || (previous && timestamp <= Number(previous.timestamp))) return;
 
       var currentFlowRate = displayFlowRate(reading);
-      var maximumFlowRate = Number(reading.maxFlowRate);
       if (!Number.isFinite(currentFlowRate)) return;
-      if (!Number.isFinite(maximumFlowRate)) maximumFlowRate = currentFlowRate;
 
       var samples = trendHistory.get(id) || [];
       samples.push({
         timestamp: timestamp,
-        currentFlowRate: currentFlowRate,
-        maximumFlowRate: maximumFlowRate
+        currentFlowRate: currentFlowRate
       });
       if (samples.length > 60) samples.shift();
       trendHistory.set(id, samples);
@@ -1153,6 +1171,15 @@
 
   async function fetchHistoryRecords(deviceId, kind, from, to) {
     var items = [];
+    var summary = {
+      flowTotal: 0,
+      flowCount: 0,
+      peakFlowRate: NaN,
+      recordedVolume: 0,
+      volumeComplete: true,
+      volumeUnit: null
+    };
+    var hasSummary = false;
     var pageFrom = from;
     var pages = 0;
     var maxPages = 125;
@@ -1162,8 +1189,30 @@
         "?from=" + encodeURIComponent(String(pageFrom)) + "&to=" + encodeURIComponent(String(to));
       var response = await apiRequest(path);
       if (Array.isArray(response.items)) items = items.concat(response.items);
+      if (response.summary) {
+        hasSummary = true;
+        summary.flowTotal += Number(response.summary.flowTotal) || 0;
+        summary.flowCount += Number(response.summary.flowCount) || 0;
+        var pagePeak = Number(response.summary.peakFlowRate);
+        if (Number.isFinite(pagePeak)) {
+          summary.peakFlowRate = Number.isFinite(summary.peakFlowRate)
+            ? Math.max(summary.peakFlowRate, pagePeak) : pagePeak;
+        }
+        summary.volumeComplete = summary.volumeComplete &&
+          response.summary.volumeComplete === true;
+        var pageVolume = Number(response.summary.recordedVolume);
+        if (Number.isFinite(pageVolume)) summary.recordedVolume += pageVolume;
+        if (summary.volumeUnit == null && response.summary.volumeUnit != null) {
+          summary.volumeUnit = response.summary.volumeUnit;
+        }
+      }
       pages += 1;
-      if (response.nextFrom == null) return items;
+      if (response.nextFrom == null) {
+        return {
+          items: items,
+          summary: hasSummary ? summary : null
+        };
+      }
 
       var nextFrom = Number(response.nextFrom);
       if (!Number.isFinite(nextFrom) || nextFrom <= pageFrom || nextFrom > to) {
@@ -1194,7 +1243,7 @@
     render();
 
     try {
-      var items = await fetchHistoryRecords(
+      var history = await fetchHistoryRecords(
         selectedHistoryDeviceId, kind, range.from, range.to);
       if (requestId !== historyRequestId) return;
       historyResult = {
@@ -1202,7 +1251,8 @@
         kind: kind,
         from: range.from,
         to: range.to,
-        items: items
+        items: history.items,
+        summary: history.summary
       };
     } catch (error) {
       if (requestId !== historyRequestId) return;
@@ -1219,8 +1269,7 @@
     return items.map(function (item) {
       return {
         timestamp: Number(item.timestamp),
-        currentFlowRate: displayFlowRate(item),
-        maximumFlowRate: Number(item.maxFlowRate)
+        currentFlowRate: displayFlowRate(item)
       };
     }).filter(function (sample) {
       return Number.isFinite(sample.timestamp) &&
@@ -1238,15 +1287,9 @@
     var points = samples.filter(function (sample, index) {
       return index % stride === 0 || index === samples.length - 1;
     });
-    points = points.map(function (sample) {
-      if (!Number.isFinite(sample.maximumFlowRate)) {
-        sample.maximumFlowRate = sample.currentFlowRate;
-      }
-      return sample;
-    });
     var values = [];
     points.forEach(function (sample) {
-      values.push(sample.currentFlowRate, sample.maximumFlowRate);
+      values.push(sample.currentFlowRate);
     });
     var minimum = Math.min.apply(null, values);
     var maximum = Math.max.apply(null, values);
@@ -1271,9 +1314,6 @@
     var flowPoints = points.map(function (sample, index) {
       return x(index) + "," + y(sample.currentFlowRate);
     }).join(" ");
-    var maximumPoints = points.map(function (sample, index) {
-      return x(index) + "," + y(sample.maximumFlowRate);
-    }).join(" ");
     var grid = [0, 1, 2, 3, 4].map(function (index) {
       var value = minimum + (maximum - minimum) * index / 4;
       var lineY = top + innerHeight - innerHeight * index / 4;
@@ -1294,31 +1334,36 @@
     return [
       '<svg viewBox="0 0 ', width, " ", height, '" role="img" aria-label="Flow history for ',
       escapeHtml(device.name || device.deviceId), '">', grid,
-      '<polyline class="chart-line secondary" points="', maximumPoints, '"/>',
       '<polyline class="chart-line" points="', flowPoints, '"/>',
       labels, "</svg>"
     ].join("");
   }
 
-  function historyMetrics(device, items) {
+  function historyMetrics(device, items, summary) {
     var samples = historySeries(items);
-    var average = samples.length ? samples.reduce(function (sum, sample) {
+    var average = summary && summary.flowCount > 0
+      ? summary.flowTotal / summary.flowCount
+      : samples.length ? samples.reduce(function (sum, sample) {
       return sum + sample.currentFlowRate;
     }, 0) / samples.length : NaN;
-    var peak = samples.length ? Math.max.apply(null, samples.map(function (sample) {
-      return Number.isFinite(sample.maximumFlowRate)
-        ? sample.maximumFlowRate : sample.currentFlowRate;
+    var peak = summary && Number.isFinite(summary.peakFlowRate)
+      ? summary.peakFlowRate : samples.length ? Math.max.apply(null, samples.map(function (sample) {
+      return sample.currentFlowRate;
     })) : NaN;
     var deltasAreComplete = items.length > 0 && items.every(function (item) {
       return item.dataQuality !== "legacy_single_sample" &&
         Number.isFinite(Number(item.totalizerDelta)) &&
         Number(item.totalizerDelta) >= 0;
     });
-    var volume = deltasAreComplete ? items.reduce(function (sum, item) {
+    var volume = summary
+      ? summary.volumeComplete ? summary.recordedVolume : NaN
+      : deltasAreComplete ? items.reduce(function (sum, item) {
       return sum + Number(item.totalizerDelta);
     }, 0) : NaN;
     var volumeUnitReading = items.find(function (item) { return item.volumeUnit != null; });
-    var volumeUnitLabel = volumeUnitReading ? volumeUnit(volumeUnitReading.volumeUnit) : "m³";
+    var volumeUnitLabel = summary && summary.volumeUnit != null
+      ? volumeUnit(summary.volumeUnit)
+      : volumeUnitReading ? volumeUnit(volumeUnitReading.volumeUnit) : "m³";
 
     return [
       metricCard("◉", "Average flow rate", formatNumber(average, 2),
@@ -1344,12 +1389,9 @@
         historyResult.items.map(function (item) {
           return [formatTime(item.timestamp), item.alarmCode, item.alarmValue, item.sequence];
         }))
-      : [["timestamp", "currentFlowRate", "maxFlowRate", "totalizer", "totalizerDelta", "dataQuality"]].concat(
+      : [["timestamp", "currentFlowRate", "totalizer"]].concat(
         historyResult.items.map(function (item) {
-          return [
-            formatTime(item.timestamp), displayFlowRate(item), item.maxFlowRate,
-            item.totalizer, item.totalizerDelta, item.dataQuality
-          ];
+          return [formatTime(item.timestamp), displayFlowRate(item), item.totalizer];
         }));
     var csv = rows.map(function (row) {
       return row.map(csvValue).join(",");
@@ -1452,7 +1494,7 @@
           escapeHtml(device.name || id) + "</option>";
       }).join(""),
       "</select></div>",
-      '<div class="legend"><span><i></i>Current flow</span><span><i class="cyan"></i>Interval peak</span></div>',
+      '<div class="legend"><span><i></i>Current flow</span></div>',
       '<div class="chart-wrap">', trendDevice ? liveTrend(trendDevice) :
         '<div class="empty-state">No flowmeters are assigned to your account.</div>', "</div></article>",
       '<article class="panel status-panel"><div class="panel-heading"><div class="panel-title">',
@@ -1562,24 +1604,20 @@
         return "<tr><td>" + escapeHtml(formatTime(item.timestamp)) + "</td><td>" +
           escapeHtml(formatNumber(displayFlowRate(item), 2)) + " " +
           escapeHtml(flowUnit(historyResult.device, item)) + "</td><td>" +
-          escapeHtml(formatNumber(item.maxFlowRate, 2)) + " " +
-          escapeHtml(flowUnit(historyResult.device, item)) + "</td><td>" +
           escapeHtml(formatNumber(item.totalizer, 3)) + " " +
-          escapeHtml(volumeUnit(item.volumeUnit)) + "</td><td>" +
-          escapeHtml(item.dataQuality || "—") + "</td></tr>";
+          escapeHtml(volumeUnit(item.volumeUnit)) + "</td></tr>";
       }).join("");
       return '<section class="stats-grid history-stats">' +
-        historyMetrics(historyResult.device, historyResult.items) + "</section>" +
+        historyMetrics(historyResult.device, historyResult.items, historyResult.summary) + "</section>" +
         '<article class="panel"><div class="panel-heading"><div class="panel-title">Flow trend · ' +
         escapeHtml(flowUnit(historyResult.device, historyResult.items[0])) +
-        '</div><div class="legend"><span><i></i>Current flow</span>' +
-        '<span><i class="cyan"></i>Interval peak</span></div></div>' +
+        '</div></div>' +
         '<div class="report-chart">' + historyChart(historyResult.device, historyResult.items) + "</div></article>" +
         '<article class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Readings</div>' +
         '<span class="refresh-summary">Showing ' + formatNumber(Math.min(100, historyResult.items.length), 0) +
         " of " + formatNumber(historyResult.items.length, 0) + " records</span></div>" +
         '<div class="table-wrap"><table class="data-table"><thead><tr><th>Timestamp</th><th>Current flow</th>' +
-        "<th>Interval peak</th><th>Totalizer</th><th>Data quality</th></tr></thead><tbody>" +
+        "<th>Totalizer</th></tr></thead><tbody>" +
         rows + "</tbody></table></div></article>";
     }
 
