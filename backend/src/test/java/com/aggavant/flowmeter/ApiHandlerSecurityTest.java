@@ -140,6 +140,8 @@ class ApiHandlerSecurityTest {
                 "deviceId", AttributeValue.builder().s("meter-1").build(),
                 "companyId", AttributeValue.builder().s("company-1").build(),
                 "name", AttributeValue.builder().s("Line 1").build(),
+                "simPhoneNumber", AttributeValue.builder().s("+91 9876543210").build(),
+                "simExpiryDate", AttributeValue.builder().s("2026-12-28").build(),
                 "certificatePem", AttributeValue.builder().s("private-certificate").build(),
                 "wifiPassword", AttributeValue.builder().s("private-password").build(),
                 "internalRecord", AttributeValue.builder().s("internal").build());
@@ -150,8 +152,22 @@ class ApiHandlerSecurityTest {
                 "deviceId", "meter-1",
                 "companyId", "company-1",
                 "name", "Line 1",
+                "simExpiryDate", "2026-12-28",
                 "storeInDynamo", true,
                 "storeInS3", true), response);
+    }
+
+    @Test
+    void adminDeviceResponseIncludesSimPhoneNumber() {
+        Map<String, AttributeValue> item = Map.of(
+                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                "simPhoneNumber", AttributeValue.builder().s("+91 9876543210").build(),
+                "simExpiryDate", AttributeValue.builder().s("2026-12-28").build());
+
+        Map<String, Object> response = ApiHandler.toAdminDeviceMap(item);
+
+        assertEquals("+91 9876543210", response.get("simPhoneNumber"));
+        assertEquals("2026-12-28", response.get("simExpiryDate"));
     }
 
     @Test
@@ -410,6 +426,37 @@ class ApiHandlerSecurityTest {
     }
 
     @Test
+    void invalidSimExpiryDateIsRejectedWithoutWritingDevice() {
+        AtomicBoolean itemWritten = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                                "companyId", AttributeValue.builder().s("company-1").build())).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        itemWritten.set(true);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+        APIGatewayV2HTTPEvent event = authorizedRequest(
+                "admin-1", "/v1/admin/devices/meter-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"simExpiryDate\":\"2026-02-30\"}");
+
+        var response = handler.handleRequest(event, null);
+
+        assertEquals(400, response.getStatusCode());
+        assertFalse(itemWritten.get());
+    }
+
+    @Test
     void superAdminCanUpdateDeviceFromImmutableDynamoDbItem() {
         AtomicReference<PutItemRequest> written = new AtomicReference<>();
         DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
@@ -435,13 +482,17 @@ class ApiHandlerSecurityTest {
                 "admin-1", "/v1/admin/devices/ESP32_Flowmeter", "PATCH",
                 Map.of("cognito:groups", "[\"SuperAdmin\"]"),
                 "{\"name\":\"Updated name\",\"plant\":\"Test Bench\","
-                        + "\"model\":\"ESP32\",\"flowUnitLabel\":\"L/min\"}");
+                        + "\"model\":\"ESP32\",\"flowUnitLabel\":\"L/min\","
+                        + "\"simPhoneNumber\":\"+91 9876543210\","
+                        + "\"simExpiryDate\":\"2026-12-28\"}");
 
         var response = handler.handleRequest(event, null);
 
         assertEquals(200, response.getStatusCode());
         assertEquals("Updated name", written.get().item().get("name").s());
         assertEquals("Test Bench", written.get().item().get("plant").s());
+        assertEquals("+91 9876543210", written.get().item().get("simPhoneNumber").s());
+        assertEquals("2026-12-28", written.get().item().get("simExpiryDate").s());
         assertEquals("ESP32_Flowmeter", written.get().item().get("deviceId").s());
         assertEquals("company-1", written.get().item().get("companyId").s());
         assertEquals("attribute_exists(deviceId)", written.get().conditionExpression());

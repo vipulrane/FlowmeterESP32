@@ -36,6 +36,7 @@ import software.amazon.awssdk.services.iotdataplane.model.PublishRequest;
 
 import java.net.URI;
 import java.time.DateTimeException;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -52,6 +53,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private static final int MAX_COMPANIES = 5000;
     private static final Pattern ID_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{0,79}");
     private static final Pattern EMAIL_PATTERN = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
+    private static final Pattern SIM_PHONE_PATTERN = Pattern.compile("\\+?[0-9][0-9 ()-]{4,30}");
 
     private final DynamoDbClient dynamo;
     private final CognitoIdentityProviderClient cognito;
@@ -304,13 +306,14 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         requireCompany(companyId);
         List<Map<String, AttributeValue>> items =
                 queryCompanyItems(devicesTable, "CompanyIndex", companyId);
-        return json(200, Map.of("devices", items.stream().map(ApiHandler::toPublicDeviceMap).toList()));
+        return json(200, Map.of("devices", items.stream().map(ApiHandler::toAdminDeviceMap).toList()));
     }
 
     private APIGatewayV2HTTPResponse createDevice(APIGatewayV2HTTPEvent event) {
         Map<String, Object> body = requestBody(event);
         rejectUnknownFields(body, Set.of(
-                "deviceId", "companyId", "name", "plant", "model", "flowUnitLabel"));
+                "deviceId", "companyId", "name", "plant", "model", "flowUnitLabel",
+                "simPhoneNumber", "simExpiryDate"));
         String deviceId = requirePathId(requiredString(body, "deviceId", 80), "Device ID");
         String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
         Map<String, AttributeValue> company = requireCompany(companyId);
@@ -322,6 +325,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         putIfPresent(item, "plant", optionalString(body, "plant", 120));
         putIfPresent(item, "model", optionalString(body, "model", 80));
         putIfPresent(item, "flowUnitLabel", optionalString(body, "flowUnitLabel", 40));
+        putIfPresent(item, "simPhoneNumber", optionalSimPhoneNumber(body));
+        putIfPresent(item, "simExpiryDate", optionalLocalDate(body, "simExpiryDate"));
         item.put("storeInDynamo", booleanAttribute(
                 optionalBoolean(body, "storeInDynamo", true)));
         item.put("storeInS3", booleanAttribute(
@@ -333,13 +338,14 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 .item(item)
                 .conditionExpression("attribute_not_exists(deviceId)")
                 .build());
-        return json(201, Map.of("device", toPublicDeviceMap(item)));
+        return json(201, Map.of("device", toAdminDeviceMap(item)));
     }
 
     private APIGatewayV2HTTPResponse updateDevice(APIGatewayV2HTTPEvent event, String deviceId) {
         Map<String, Object> body = requestBody(event);
         rejectUnknownFields(body, Set.of(
-                "name", "plant", "model", "flowUnitLabel", "state", "storeInDynamo", "storeInS3"));
+                "name", "plant", "model", "flowUnitLabel", "simPhoneNumber", "simExpiryDate",
+                "state", "storeInDynamo", "storeInS3"));
         Map<String, AttributeValue> existingItem = dynamo.getItem(GetItemRequest.builder()
                 .tableName(devicesTable)
                 .key(Map.of("deviceId", stringAttribute(deviceId)))
@@ -352,9 +358,11 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         if (body.isEmpty()) {
             throw new BadRequestException("At least one device field must be provided");
         }
-        for (String field : Set.of("name", "plant", "model", "flowUnitLabel")) {
+        for (String field : Set.of("name", "plant", "model", "flowUnitLabel", "simPhoneNumber")) {
             if (body.containsKey(field)) {
-                String value = optionalString(body, field, switch (field) {
+                String value = "simPhoneNumber".equals(field)
+                        ? optionalSimPhoneNumber(body)
+                        : optionalString(body, field, switch (field) {
                     case "name", "plant" -> 120;
                     case "model" -> 80;
                     default -> 40;
@@ -364,6 +372,14 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 } else {
                     item.put(field, stringAttribute(value));
                 }
+            }
+        }
+        if (body.containsKey("simExpiryDate")) {
+            String value = optionalLocalDate(body, "simExpiryDate");
+            if (value == null) {
+                item.remove("simExpiryDate");
+            } else {
+                item.put("simExpiryDate", stringAttribute(value));
             }
         }
         if (body.containsKey("state")) {
@@ -396,7 +412,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         if (body.containsKey("storeInDynamo") || body.containsKey("storeInS3")) {
             publishStorageSettings(deviceId, storeInDynamo, storeInS3);
         }
-        return json(200, Map.of("device", toPublicDeviceMap(item)));
+        return json(200, Map.of("device", toAdminDeviceMap(item)));
     }
 
     private void publishStorageSettings(String deviceId, boolean storeInDynamo, boolean storeInS3) {
@@ -970,6 +986,27 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return trimmed.isEmpty() ? null : trimmed;
     }
 
+    private static String optionalSimPhoneNumber(Map<String, Object> body) {
+        String value = optionalString(body, "simPhoneNumber", 32);
+        if (value == null) return null;
+        long digits = value.chars().filter(Character::isDigit).count();
+        if (!SIM_PHONE_PATTERN.matcher(value).matches() || digits < 6 || digits > 15) {
+            throw new BadRequestException("'simPhoneNumber' must be a valid phone number");
+        }
+        return value;
+    }
+
+    private static String optionalLocalDate(Map<String, Object> body, String field) {
+        String value = optionalString(body, field, 10);
+        if (value == null) return null;
+        try {
+            LocalDate.parse(value);
+        } catch (DateTimeException e) {
+            throw new BadRequestException("'" + field + "' must be a valid date in YYYY-MM-DD format");
+        }
+        return value;
+    }
+
     private static boolean optionalBoolean(Map<String, Object> body, String field, boolean defaultValue) {
         if (!body.containsKey(field)) return defaultValue;
         Object value = body.get(field);
@@ -1380,7 +1417,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
 
     static Map<String, Object> toPublicDeviceMap(Map<String, AttributeValue> item) {
         Set<String> allowedFields = Set.of(
-                "deviceId", "companyId", "companyName", "name", "plant", "model", "flowUnitLabel", "state");
+                "deviceId", "companyId", "companyName", "name", "plant", "model", "flowUnitLabel",
+                "simExpiryDate", "state");
         Map<String, Object> result = new HashMap<>();
         item.forEach((key, value) -> {
             if (allowedFields.contains(key)) {
@@ -1389,6 +1427,15 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         });
         result.put("storeInDynamo", booleanValue(item.get("storeInDynamo"), true));
         result.put("storeInS3", booleanValue(item.get("storeInS3"), true));
+        return result;
+    }
+
+    static Map<String, Object> toAdminDeviceMap(Map<String, AttributeValue> item) {
+        Map<String, Object> result = toPublicDeviceMap(item);
+        String simPhoneNumber = stringValue(item.get("simPhoneNumber"));
+        if (simPhoneNumber != null) {
+            result.put("simPhoneNumber", simPhoneNumber);
+        }
         return result;
     }
 

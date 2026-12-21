@@ -964,6 +964,30 @@
       signalIndicator(reading, online, networkType);
   }
 
+  function simExpiryDaysRemaining(expiryDate) {
+    var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(expiryDate || ""));
+    if (!match) return null;
+    var year = Number(match[1]);
+    var month = Number(match[2]);
+    var day = Number(match[3]);
+    var expiryUtc = Date.UTC(year, month - 1, day);
+    if (new Date(expiryUtc).toISOString().slice(0, 10) !== expiryDate) return null;
+    var now = new Date();
+    var todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    return Math.round((expiryUtc - todayUtc) / 86400000);
+  }
+
+  function simExpiryNoticeMarkup(device) {
+    var days = simExpiryDaysRemaining(device.simExpiryDate);
+    if (days === null || days > 7) return "";
+    var message = days < 0
+      ? "SIM expired " + Math.abs(days) + (days === -1 ? " day ago" : " days ago")
+      : days === 0 ? "SIM expires today" :
+        "SIM expires in " + days + (days === 1 ? " day" : " days");
+    return '<div class="sim-expiry-notice' + (days < 0 ? " expired" : "") +
+      '" role="status">⚠ ' + escapeHtml(message) + "</div>";
+  }
+
   function deviceCard(device) {
     var id = String(device.deviceId || "");
     var reading = latestByDevice.get(id);
@@ -981,6 +1005,7 @@
       "</span>", deviceConnectionMarkup(reading, online), "</div></div>",
       '<div class="device-company">', escapeHtml(device.companyName || device.companyId || "—"), "</div>",
       '<div class="device-location">⌖ ', escapeHtml(device.plant || "Location not set"), "</div>",
+      simExpiryNoticeMarkup(device),
       '<div class="device-reading"><div class="reading-value">', flow,
       online ? " <small>" + escapeHtml(flowUnit(device, reading)) + "</small>" : "",
       "</div>", deviceMiniChart(online), "</div>",
@@ -1001,6 +1026,7 @@
       "<td>", escapeHtml(device.name || id), "</td>",
       "<td>", escapeHtml(device.companyName || device.companyId || "—"), "</td>",
       "<td>", escapeHtml(device.plant || "—"), "</td>",
+      "<td>", simExpiryNoticeMarkup(device) || "—", "</td>",
       "<td>", reading ? formatNumber(displayFlowRate(reading), 2) +
         (online ? " " + escapeHtml(flowUnit(device, reading)) : "") : "—", "</td>",
       "<td>", reading ? formatNumber(reading.totalizer, 3) +
@@ -1297,7 +1323,7 @@
     host.className = "table-wrap";
     host.innerHTML = [
       '<table class="data-table"><thead><tr><th>Device ID</th><th>Name</th><th>Company</th>',
-      "<th>Location</th><th>Current flow</th><th>Totalizer</th><th>Status</th><th>Last reading</th>",
+      "<th>Location</th><th>SIM alert</th><th>Current flow</th><th>Totalizer</th><th>Status</th><th>Last reading</th>",
       "</tr></thead><tbody>", visible.map(deviceTableRow).join(""), "</tbody></table>"
     ].join("");
   }
@@ -1544,6 +1570,8 @@
       return "<tr><td><strong>" + escapeHtml(device.deviceId) + "</strong></td><td>" +
         escapeHtml(device.name || "—") + "</td><td>" + escapeHtml(device.plant || "—") +
         "</td><td>" + escapeHtml(device.model || "—") + "</td><td>" +
+        escapeHtml(device.simPhoneNumber || "—") + "</td><td>" +
+        escapeHtml(device.simExpiryDate || "—") + simExpiryNoticeMarkup(device) + "</td><td>" +
         escapeHtml(inactive ? "Inactive" : "Active") + "</td><td>" +
         '<button type="button" class="storage-switch" role="switch" aria-checked="' +
         storeInDynamo + '" aria-label="' + (storeInDynamo ? "Disable" : "Enable") +
@@ -1590,6 +1618,13 @@
       '<div class="form-field"><label for="device-unit-input">Flow unit label</label><input id="device-unit-input" ' +
       'name="flowUnitLabel" maxlength="40" value="' +
       escapeHtml(editing ? editing.flowUnitLabel || "" : "") + '"></div>',
+      '<div class="form-field"><label for="device-sim-phone-input">SIM phone number</label><input id="device-sim-phone-input" ' +
+      'name="simPhoneNumber" type="tel" maxlength="32" autocomplete="off" ' +
+      'pattern="\\+?[0-9][0-9 ()-]{4,30}" title="Enter an international phone number with 6-15 digits." value="' +
+      escapeHtml(editing ? editing.simPhoneNumber || "" : "") + '"></div>',
+      '<div class="form-field"><label for="device-sim-expiry-input">SIM expiry date</label><input id="device-sim-expiry-input" ' +
+      'name="simExpiryDate" type="date" value="' +
+      escapeHtml(editing ? editing.simExpiryDate || "" : "") + '"></div>',
       '<div class="view-toggle"><button class="button primary" type="submit">' +
       (editing ? "Save changes" : "Add flowmeter") + "</button>" +
       (editing ? '<button class="button" type="button" data-cancel-device>Edit cancel</button>' : "") +
@@ -1599,11 +1634,12 @@
         ? companySelect.options[companySelect.selectedIndex].text : companyId || "No organization") +
       '</div><span class="refresh-summary">' + (adminLoading ? "Loading…" : adminDevices.length + " records") +
       '</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Device ID</th>' +
-      "<th>Name</th><th>Location</th><th>Model</th><th>State</th><th>DynamoDB</th>" +
+      "<th>Name</th><th>Location</th><th>Model</th><th>SIM phone</th><th>SIM expiry / alert</th>" +
+      "<th>State</th><th>DynamoDB</th>" +
       "<th>S3 archive</th><th>Actions</th></tr></thead><tbody>" +
-      (rows || '<tr><td colspan="8">No flowmeters are registered for this organization.</td></tr>') +
+      (rows || '<tr><td colspan="10">No flowmeters are registered for this organization.</td></tr>') +
       "</tbody></table></div></section>",
-      '<p class="production-note">These controls apply to future periodic summary telemetry; alarm records keep their existing DynamoDB handling. Storage is enabled by default for new and existing flowmeters. A setting change is sent to the device and applies when it receives the update; if it is offline, the retained setting is applied after reconnecting. DynamoDB summaries expire after about 90 days. When S3 is enabled, the existing Firehose pipeline archives summaries to S3 after its normal buffer interval (up to about 15 minutes), not after 90 days. S3 requires DynamoDB storage. Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately.</p>'
+      '<p class="production-note">SIM expiry reminders appear beside the affected device starting 7 days before expiry and continue after expiry. They are shown in the dashboard only; no email is sent. These controls apply to future periodic summary telemetry; alarm records keep their existing DynamoDB handling. Storage is enabled by default for new and existing flowmeters. A setting change is sent to the device and applies when it receives the update; if it is offline, the retained setting is applied after reconnecting. DynamoDB summaries expire after about 90 days. When S3 is enabled, the existing Firehose pipeline archives summaries to S3 after its normal buffer interval (up to about 15 minutes), not after 90 days. S3 requires DynamoDB storage. Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately.</p>'
     ].join("");
   }
 
@@ -1956,7 +1992,9 @@
           name: values.get("name"),
           plant: values.get("plant"),
           model: values.get("model"),
-          flowUnitLabel: values.get("flowUnitLabel")
+          flowUnitLabel: values.get("flowUnitLabel"),
+          simPhoneNumber: values.get("simPhoneNumber"),
+          simExpiryDate: values.get("simExpiryDate")
         };
         if (editingDeviceId) {
           await apiRequest("/v1/admin/devices/" + encodeURIComponent(editingDeviceId), "PATCH", deviceBody);
