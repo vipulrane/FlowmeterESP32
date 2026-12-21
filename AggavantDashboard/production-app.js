@@ -18,6 +18,7 @@
   var deviceStatusFilter = "all";
   var deviceView = "cards";
   var selectedTrendDeviceId = "";
+  var parameterDialogDeviceId = "";
   var lastRefreshAt = 0;
   var activePage = "dashboard";
   var selectedHistoryDeviceId = "";
@@ -594,10 +595,11 @@
     document.getElementById("notification-button").disabled = !authenticated;
     document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
       var page = item.dataset.page;
-      var isAdminPage = ["devices", "users", "settings"].indexOf(page) !== -1;
-      var allowed = page === "users" ? canManageCompanyUsers() : isSuperAdmin;
-      item.hidden = authenticated && isAdminPage && !allowed;
-      item.disabled = !authenticated || (isAdminPage && !allowed);
+      var isRestrictedPage = page === "users" || page === "settings";
+      var allowed = page === "devices" ? authenticated
+        : page === "users" ? canManageCompanyUsers() : isSuperAdmin;
+      item.hidden = authenticated && isRestrictedPage && !allowed;
+      item.disabled = !authenticated || (isRestrictedPage && !allowed);
     });
     if (!authenticated || (activePage === "users" && !canManageCompanyUsers())) {
       activePage = "dashboard";
@@ -880,6 +882,41 @@
       (isDealer && companyRoles.get(String(device.companyId || "")) === "Dealer");
   }
 
+  function renderParameterDialog() {
+    if (!parameterDialogDeviceId) return "";
+    var deviceList = isSuperAdmin ? adminDevices : companyDevices();
+    var device = deviceList.find(function (item) {
+      return String(item.deviceId || "") === parameterDialogDeviceId;
+    });
+    if (!device) return "";
+    return '<div class="parameter-dialog-backdrop" role="presentation">' +
+      '<div class="parameter-dialog" role="dialog" aria-modal="true" ' +
+      'aria-labelledby="parameter-dialog-title">' +
+      '<button type="button" class="parameter-dialog-close" data-close-parameter-dialog ' +
+      'aria-label="Close parameters">×</button>' +
+      renderDeviceParameterPanel(device) +
+      "</div></div>";
+  }
+
+  function renderParameterPage() {
+    if (!parameterDialogDeviceId) return;
+    if (activePage === "devices") {
+      if (isSuperAdmin) renderAdminDevicesPage();
+      else renderAuthorizedDeviceManagementPage();
+    }
+  }
+
+  function closeParameterDialog() {
+    var deviceId = parameterDialogDeviceId;
+    if (!deviceId) return;
+    parameterDialogDeviceId = "";
+    render();
+    var trigger = Array.from(app.querySelectorAll("[data-open-parameter-dialog]")).find(function (button) {
+      return button.getAttribute("data-open-parameter-dialog") === deviceId;
+    });
+    if (trigger) trigger.focus();
+  }
+
   function renderDeviceParameterPanel(device) {
     if (!device) {
       return '<article class="panel parameter-panel"><div class="panel-heading">' +
@@ -909,7 +946,7 @@
     var controlsDisabled = !canWrite || !values || isBusy;
 
     return [
-      '<article class="panel parameter-panel"><div class="panel-heading"><div class="panel-title">',
+      '<article class="panel parameter-panel"><div class="panel-heading"><div id="parameter-dialog-title" class="panel-title">',
       '<span class="heading-icon">⚙</span>Flowmeter Registers</div>',
       '<span class="parameter-device-name">', escapeHtml(device.name || deviceId), "</span></div>",
       '<div class="parameter-body"><p class="parameter-help">Device ID: ',
@@ -957,10 +994,6 @@
     ].join("");
   }
 
-  function renderParameterPanel(device) {
-    return renderDeviceParameterPanel(device);
-  }
-
   function updateParameterValuesFromResponse(state, response) {
     var fields = [
       response.flow_unit, response.volume_unit, response.damping,
@@ -1000,7 +1033,7 @@
       state.busy = false;
       state.status = "timeout";
       state.message = "No device acknowledgement was received. Check that the meter is online and try again.";
-      if (activePage === "dashboard") renderDashboard();
+      renderParameterPage();
       return;
     }
     state.pollTimer = window.setTimeout(async function () {
@@ -1035,7 +1068,7 @@
         state.status = "failed";
         state.message = "Could not check the device acknowledgement: " + error.message;
       }
-      if (activePage === "dashboard") renderDashboard();
+      renderParameterPage();
     }, 1500);
   }
 
@@ -1050,7 +1083,7 @@
     state.pollAttempts = 0;
     state.configurationRead = false;
     if (values) state.values = values;
-    if (activePage === "dashboard") renderDashboard();
+    renderParameterPage();
     try {
       var endpoint = "/v1/devices/" + encodeURIComponent(deviceId) + "/configuration";
       var response = await apiRequest(
@@ -1064,7 +1097,7 @@
       state.busy = false;
       state.status = "failed";
       state.message = "Could not send the register request: " + error.message;
-      if (activePage === "dashboard") renderDashboard();
+      renderParameterPage();
     }
   }
 
@@ -1741,7 +1774,6 @@
       '<div class="legend"><span><i></i>Current flow</span></div>',
       '<div class="chart-wrap">', trendDevice ? liveTrend(trendDevice) :
         '<div class="empty-state">No flowmeters are assigned to your account.</div>', "</div></article>",
-      renderParameterPanel(trendDevice),
       '<article class="panel status-panel"><div class="panel-heading"><div class="panel-title">',
       '<span class="heading-icon"><svg viewBox="0 0 24 24" aria-hidden="true">' +
       '<path d="M4 20V4m0 16h16M7 15l4-4 3 2 5-7"/></svg></span>Flowmeter Status</div></div>',
@@ -1950,7 +1982,10 @@
         escapeHtml(device.deviceId) + '">Edit</button><button type="button" class="button small" ' +
         'data-device-state="' + (inactive ? "active" : "inactive") + '" data-device-id="' +
         escapeHtml(device.deviceId) + '">' + (inactive ? "Reactivate" : "Deactivate") +
-        "</button></div></td></tr>";
+        '</button><button type="button" class="button small" data-open-parameter-dialog="' +
+        escapeHtml(device.deviceId) + '"' +
+        (inactive ? ' disabled title="Reactivate this flowmeter before changing parameters."' : "") +
+        ">Change parameters</button></div></td></tr>";
     }).join("");
     var editing = adminDevices.find(function (device) {
       return device.deviceId === editingDeviceId;
@@ -2010,7 +2045,34 @@
       "<th>S3 archive</th><th>Actions</th></tr></thead><tbody>" +
       (rows || '<tr><td colspan="10">No flowmeters are registered for this organization.</td></tr>') +
       "</tbody></table></div></section>",
-      '<p class="production-note">SIM expiry reminders appear beside the affected device starting 7 days before expiry and continue after expiry. They are shown in the dashboard only; no email is sent. These controls apply to future periodic summary telemetry; alarm records keep their existing DynamoDB handling. Storage is enabled by default for new and existing flowmeters. A setting change is sent to the device and applies when it receives the update; if it is offline, the retained setting is applied after reconnecting. DynamoDB summaries expire after about 90 days. When S3 is enabled, the existing Firehose pipeline archives summaries to S3 after its normal buffer interval (up to about 15 minutes), not after 90 days. S3 requires DynamoDB storage. Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately.</p>'
+      '<p class="production-note">SIM expiry reminders appear beside the affected device starting 7 days before expiry and continue after expiry. They are shown in the dashboard only; no email is sent. These controls apply to future periodic summary telemetry; alarm records keep their existing DynamoDB handling. Storage is enabled by default for new and existing flowmeters. A setting change is sent to the device and applies when it receives the update; if it is offline, the retained setting is applied after reconnecting. DynamoDB summaries expire after about 90 days. When S3 is enabled, the existing Firehose pipeline archives summaries to S3 after its normal buffer interval (up to about 15 minutes), not after 90 days. S3 requires DynamoDB storage. Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately.</p>',
+      renderParameterDialog()
+    ].join("");
+  }
+
+  function renderAuthorizedDeviceManagementPage() {
+    var rows = companyDevices().map(function (device) {
+      var deviceId = String(device.deviceId || "");
+      var inactive = device.state === "inactive";
+      return "<tr><td><strong>" + escapeHtml(deviceId) + "</strong></td><td>" +
+        escapeHtml(device.name || "—") + "</td><td>" + escapeHtml(device.plant || "—") +
+        "</td><td>" + escapeHtml(device.model || "—") + "</td><td>" +
+        escapeHtml(inactive ? "Inactive" : readingIsFresh(latestByDevice.get(deviceId)) ? "Online" : "Offline") +
+        '</td><td><button type="button" class="button small" data-open-parameter-dialog="' +
+        escapeHtml(deviceId) + '"' +
+        (inactive ? ' disabled title="Reactivate this flowmeter before changing parameters."' : "") +
+        ">Change parameters</button></td></tr>";
+    }).join("");
+    app.innerHTML = [
+      pageHeadingMarkup("Device Management", "View authorized flowmeters and change their parameters", "◷"),
+      '<section class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Authorized flowmeters</div>',
+      '<span class="refresh-summary">' + companyDevices().length + " devices</span></div>",
+      '<div class="table-wrap"><table class="data-table"><thead><tr><th>Device ID</th><th>Name</th>',
+      "<th>Location</th><th>Model</th><th>Status</th><th>Actions</th></tr></thead><tbody>",
+      (rows || '<tr><td colspan="6">No flowmeters are assigned to your account.</td></tr>'),
+      "</tbody></table></div></section>",
+      '<p class="production-note">Device administration is restricted to SuperAdmins. Parameter access follows your existing device permissions.</p>',
+      renderParameterDialog()
     ].join("");
   }
 
@@ -2218,8 +2280,10 @@
 
   function loadActiveAdminPage() {
     if (activePage === "users" && canManageCompanyUsers()) return loadAdminUsers();
+    if (activePage === "devices") {
+      return isSuperAdmin ? loadAdminDevices() : Promise.resolve();
+    }
     if (!isSuperAdmin) return;
-    if (activePage === "devices") return loadAdminDevices();
     if (activePage === "settings") return loadOrganizationPreferences();
     return Promise.resolve();
   }
@@ -2243,7 +2307,8 @@
     } else if (activePage === "reports") {
       renderReportsPage();
     } else if (activePage === "devices") {
-      renderAdminDevicesPage();
+      if (isSuperAdmin) renderAdminDevicesPage();
+      else renderAuthorizedDeviceManagementPage();
     } else if (activePage === "users") {
       renderAdminUsersPage();
     } else if (activePage === "settings") {
@@ -2331,6 +2396,7 @@
       latestByDevice = nextReadings;
       lastRefreshAt = Date.now();
       if (["devices", "users", "settings"].indexOf(activePage) === -1) render();
+      else if (activePage === "devices" && !isSuperAdmin) renderAuthorizedDeviceManagementPage();
       document.querySelector(".live-status").innerHTML = "<i></i>Connected";
     } catch (error) {
       console.error("Dashboard data request failed:", error);
@@ -2574,6 +2640,7 @@
     document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
       item.addEventListener("click", function () {
         if (item.disabled || item.hidden) return;
+        parameterDialogDeviceId = "";
         activePage = item.dataset.page;
         historyResult = null;
         historyError = "";
@@ -2610,7 +2677,13 @@
         sidebarElement.classList.remove("open");
       }
     });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && parameterDialogDeviceId) {
+        closeParameterDialog();
+      }
+    });
     companySelect.addEventListener("change", async function () {
+      parameterDialogDeviceId = "";
       updateCompanyHeader();
       historyResult = null;
       historyError = "";
@@ -2624,12 +2697,24 @@
         "#refresh-button, [data-device-view], #load-history-button, #export-history-button, #print-report-button, " +
         "[data-edit-device], [data-device-state], [data-storage-toggle], [data-cancel-device], " +
         "[data-edit-preferred-username], [data-cancel-preferred-username], [data-refresh-admin-users], " +
-        "[data-parameter-action]");
+        "[data-parameter-action], [data-open-parameter-dialog], [data-close-parameter-dialog], " +
+        ".parameter-dialog-backdrop");
       if (!target) return;
-      if (target.id === "refresh-button") {
+      if (target.classList.contains("parameter-dialog-backdrop")) {
+        if (event.target === target) {
+          closeParameterDialog();
+        }
+      } else if (target.hasAttribute("data-open-parameter-dialog")) {
+        parameterDialogDeviceId = target.getAttribute("data-open-parameter-dialog");
+        renderParameterPage();
+        var closeButton = app.querySelector("[data-close-parameter-dialog]");
+        if (closeButton) closeButton.focus();
+      } else if (target.hasAttribute("data-close-parameter-dialog")) {
+        closeParameterDialog();
+      } else if (target.id === "refresh-button") {
         loadReadings();
       } else if (target.getAttribute("data-parameter-action") === "read") {
-        requestDeviceParameters(selectedTrendDeviceId, "read");
+        requestDeviceParameters(parameterDialogDeviceId, "read");
       } else if (target.id === "load-history-button") {
         loadHistory();
       } else if (target.id === "export-history-button") {
@@ -2678,7 +2763,7 @@
       var form = event.target;
       if (form.id === "device-parameters-form") {
         event.preventDefault();
-        var state = deviceParameterState(selectedTrendDeviceId);
+        var state = deviceParameterState(parameterDialogDeviceId);
         var values = {
           flowUnit: Number(document.getElementById("parameter-flow-unit").value),
           volumeUnit: Number(document.getElementById("parameter-volume-unit").value),
@@ -2689,10 +2774,10 @@
         if (values.minFlow > values.maxFlow) {
           state.status = "failed";
           state.message = "Minimum flow must be less than or equal to maximum flow.";
-          renderDashboard();
+          renderParameterPage();
           return;
         }
-        requestDeviceParameters(selectedTrendDeviceId, "write", {
+        requestDeviceParameters(parameterDialogDeviceId, "write", {
           flowUnit: values.flowUnit,
           volumeUnit: values.volumeUnit,
           damping: values.damping,
@@ -2719,7 +2804,7 @@
         "parameter-max-flow": "maxFlow"
       }[event.target.id];
       if (parameterField) {
-        var state = deviceParameterState(selectedTrendDeviceId);
+        var state = deviceParameterState(parameterDialogDeviceId);
         if (state.values) {
           state.values[parameterField] = event.target.value === ""
             ? "" : Number(event.target.value);
@@ -2732,7 +2817,7 @@
     });
     app.addEventListener("change", function (event) {
       if (event.target.id === "parameter-unit-category") {
-        var parameterState = deviceParameterState(selectedTrendDeviceId);
+        var parameterState = deviceParameterState(parameterDialogDeviceId);
         if (!parameterState.values) return;
         var flowUnitSelect = document.getElementById("parameter-flow-unit");
         var availableUnits = parameterUnitCategories[event.target.value];
@@ -2741,10 +2826,10 @@
         flowUnitSelect.innerHTML = parameterUnitOptions(event.target.value, selectedUnit);
         parameterState.values.flowUnit = selectedUnit;
       } else if (event.target.id === "parameter-flow-unit") {
-        var flowState = deviceParameterState(selectedTrendDeviceId);
+        var flowState = deviceParameterState(parameterDialogDeviceId);
         if (flowState.values) flowState.values.flowUnit = Number(event.target.value);
       } else if (event.target.id === "parameter-volume-unit") {
-        var volumeState = deviceParameterState(selectedTrendDeviceId);
+        var volumeState = deviceParameterState(parameterDialogDeviceId);
         if (volumeState.values) volumeState.values.volumeUnit = Number(event.target.value);
       } else if (event.target.id === "user-role-input") {
         var assignmentPanel = document.getElementById("user-device-assignment");
