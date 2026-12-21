@@ -2027,12 +2027,25 @@
       pageHeadingMarkup("Device Management", "Provision flowmeters and manage their registry status", "◷"),
       adminError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
       '<section class="admin-columns">',
-      '<form class="panel form-panel" data-admin-form="company"><h3>Add organization</h3>',
+      '<section class="panel organization-management-panel">',
+      '<form class="form-panel organization-create-form" data-admin-form="company"><h3>Add organization</h3>',
       '<div class="form-field"><label for="company-id-input">Organization ID</label>',
       '<input id="company-id-input" name="companyId" maxlength="80" required pattern="[A-Za-z0-9][A-Za-z0-9_\\x2d]*"></div>',
       '<div class="form-field"><label for="company-name-input">Organization name</label>',
       '<input id="company-name-input" name="companyName" maxlength="120" required></div>',
       '<button class="button primary" type="submit">Add organization</button></form>',
+      '<form class="form-panel company-logo-form" data-admin-form="company-logo">',
+      '<h3>Company logo</h3>',
+      '<p class="company-logo-help">Upload a logo for ' + escapeHtml(selectedCompanyName) +
+      '. It appears in the header for this company’s users.</p>',
+      '<div class="form-field"><label for="company-logo-input">Logo image</label>',
+      '<div class="company-logo-file-picker"><span class="company-logo-file-button" aria-hidden="true">Choose File</span>',
+      '<span id="company-logo-file-name" class="company-logo-file-name" aria-live="polite">No file chosen</span>',
+      '<input id="company-logo-input" class="company-logo-file-input" name="companyLogo" type="file" ' +
+      'accept="image/png,image/jpeg,image/webp" required></div></div>',
+      '<small class="company-logo-help">PNG, JPEG, or WebP · maximum 2 MB</small>',
+      '<button class="button primary" type="submit"' + (companyId ? "" : " disabled") +
+      '>Upload logo</button></form></section>',
       '<form class="panel form-panel" data-admin-form="device"><h3>' +
       (editing ? "Edit flowmeter" : "Add flowmeter") + "</h3>",
       '<div class="form-field"><label for="device-id-input">Device ID</label><input id="device-id-input" ' +
@@ -2054,19 +2067,7 @@
       '<div class="view-toggle"><button class="button primary" type="submit">' +
       (editing ? "Save changes" : "Add flowmeter") + "</button>" +
       (editing ? '<button class="button" type="button" data-cancel-device>Edit cancel</button>' : "") +
-      "</div></form>",
-      '<form class="panel form-panel company-logo-form" data-admin-form="company-logo">',
-      '<h3>Company logo</h3>',
-      '<p class="company-logo-help">Upload a logo for ' + escapeHtml(selectedCompanyName) +
-      '. It appears in the header for this company’s users.</p>',
-      '<div class="form-field"><label for="company-logo-input">Logo image</label>',
-      '<div class="company-logo-file-picker"><span class="company-logo-file-button" aria-hidden="true">Choose File</span>',
-      '<span id="company-logo-file-name" class="company-logo-file-name" aria-live="polite">No file chosen</span>',
-      '<input id="company-logo-input" class="company-logo-file-input" name="companyLogo" type="file" ' +
-      'accept="image/png,image/jpeg,image/webp" required></div></div>',
-      '<small class="company-logo-help">PNG, JPEG, or WebP · maximum 2 MB</small>',
-      '<button class="button primary" type="submit"' + (companyId ? "" : " disabled") +
-      '>Upload logo</button></form></section>',
+      "</div></form></section>",
       '<section class="panel firmware-update-panel"><div class="panel-heading"><div class="panel-title">Firmware OTA</div></div>',
       '<p class="company-logo-help">Upload a firmware .bin file and schedule an AWS IoT Job for active flowmeters in this organization.</p>',
       '<form class="firmware-update-form" data-admin-form="firmware">',
