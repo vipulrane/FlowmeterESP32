@@ -2075,7 +2075,11 @@
       '<input id="firmware-version-input" name="version" maxlength="64" required placeholder="1.2.3" ' +
       'pattern="(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?"></div>',
       '<div class="form-field"><label for="firmware-image-input">Firmware image (.bin)</label>',
-      '<input id="firmware-image-input" name="firmwareImage" type="file" accept=".bin,application/octet-stream" required>',
+      '<div class="company-logo-file-picker firmware-image-file-picker">',
+      '<span class="company-logo-file-button" aria-hidden="true">Choose File</span>',
+      '<span id="firmware-image-file-name" class="company-logo-file-name" aria-live="polite">No file chosen</span>',
+      '<input id="firmware-image-input" class="company-logo-file-input" name="firmwareImage" type="file" ' +
+      'accept=".bin,application/octet-stream" required></div>',
       '<small class="company-logo-help">Maximum 1,900,000 bytes. Use an OTA-compatible partition scheme.</small></div>',
       '<div class="form-field"><label for="firmware-devices-input">Target flowmeters</label>',
       '<select id="firmware-devices-input" name="deviceIds" multiple required size="5">' +
@@ -2979,6 +2983,10 @@
         var selectedLogo = event.target.files && event.target.files[0];
         document.getElementById("company-logo-file-name").textContent =
           selectedLogo ? selectedLogo.name : "No file chosen";
+      } else if (event.target.id === "firmware-image-input") {
+        var selectedFirmwareImage = event.target.files && event.target.files[0];
+        document.getElementById("firmware-image-file-name").textContent =
+          selectedFirmwareImage ? selectedFirmwareImage.name : "No file chosen";
       } else if (event.target.id === "parameter-unit-category") {
         var parameterState = deviceParameterState(parameterDialogDeviceId);
         if (!parameterState.values) return;
