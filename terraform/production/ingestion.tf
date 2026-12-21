@@ -327,7 +327,9 @@ resource "aws_iot_policy" "meter" {
             "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.summary_rule_name}/${var.mqtt_summary_topic}",
             "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.dynamo_rule_name}/${var.mqtt_summary_topic}",
             "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/rules/${local.alarm_rule_name}/esp32/flowmeter/alarm",
-            "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/esp32/flowmeter/status/$${iot:Connection.Thing.ThingName}"
+            "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/esp32/flowmeter/status/$${iot:Connection.Thing.ThingName}",
+            "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next",
+            "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update"
           ],
           var.environment == "dev" ? [
             "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/${local.legacy_telemetry_topic}"
@@ -338,41 +340,11 @@ resource "aws_iot_policy" "meter" {
         }
       },
       {
-        Effect   = "Allow"
-        Action   = ["iot:Subscribe"]
-        Resource = ["arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/esp32/flowmeter/settings/$${iot:Connection.Thing.ThingName}"]
-        Condition = {
-          Bool = { "iot:Connection.Thing.IsAttached" = "true" }
-        }
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["iot:Receive"]
-        Resource = ["arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/esp32/flowmeter/settings/$${iot:Connection.Thing.ThingName}"]
-        Condition = {
-          Bool = { "iot:Connection.Thing.IsAttached" = "true" }
-        }
-      },
-      {
-        Effect = "Allow"
-        Action = ["iot:Publish"]
-        Resource = [
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update"
-        ]
-        Condition = {
-          Bool = { "iot:Connection.Thing.IsAttached" = "true" }
-        }
-      },
-      {
         Effect = "Allow"
         Action = ["iot:Subscribe"]
         Resource = [
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/notify-next",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next/accepted",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next/rejected",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update/accepted",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update/rejected"
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/esp32/flowmeter/settings/$${iot:Connection.Thing.ThingName}",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topicfilter/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*"
         ]
         Condition = {
           Bool = { "iot:Connection.Thing.IsAttached" = "true" }
@@ -382,11 +354,8 @@ resource "aws_iot_policy" "meter" {
         Effect = "Allow"
         Action = ["iot:Receive"]
         Resource = [
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/notify-next",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next/accepted",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/start-next/rejected",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update/accepted",
-          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*/update/rejected"
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/esp32/flowmeter/settings/$${iot:Connection.Thing.ThingName}",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:topic/$aws/things/$${iot:Connection.Thing.ThingName}/jobs/*"
         ]
         Condition = {
           Bool = { "iot:Connection.Thing.IsAttached" = "true" }
