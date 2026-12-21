@@ -31,6 +31,7 @@
   var isDealer = false;
   var companyRoles = new Map();
   var deviceParameterStates = new Map();
+  var deviceParameterUnitOverrides = new Map();
   var parameterUnitCategories = {
     "Volumetric Flow (Per Second)": [2, 5],
     "Volumetric Flow (Per Minute)": [1, 4],
@@ -422,6 +423,7 @@
       if (state.pollTimer) window.clearTimeout(state.pollTimer);
     });
     deviceParameterStates.clear();
+    deviceParameterUnitOverrides.clear();
     sessionStorage.removeItem("aggavant_refresh_token");
     sessionStorage.removeItem(authModeKey);
     sessionStorage.removeItem(verifierKey);
@@ -977,6 +979,22 @@
     state.values = values;
   }
 
+  function applyParameterUnitOverrides(readings) {
+    deviceParameterUnitOverrides.forEach(function (override, deviceId) {
+      var reading = readings.get(deviceId);
+      if (!reading) return;
+      var timestamp = Number(reading.timestamp);
+      if (Number.isFinite(timestamp) && timestamp > override.acknowledgedAt) {
+        deviceParameterUnitOverrides.delete(deviceId);
+        return;
+      }
+      readings.set(deviceId, Object.assign({}, reading, {
+        flowUnit: override.flowUnit,
+        volumeUnit: override.volumeUnit
+      }));
+    });
+  }
+
   function scheduleParameterStatusPoll(deviceId, state) {
     if (state.pollAttempts >= 10) {
       state.busy = false;
@@ -1002,6 +1020,15 @@
         if (state.status === "succeeded" &&
             (state.operation === "read" || state.configurationRead)) {
           updateParameterValuesFromResponse(state, response);
+        }
+        if (state.status === "succeeded" && state.values) {
+          var override = {
+            flowUnit: Number(state.values.flowUnit),
+            volumeUnit: Number(state.values.volumeUnit),
+            acknowledgedAt: Date.now()
+          };
+          deviceParameterUnitOverrides.set(deviceId, override);
+          applyParameterUnitOverrides(latestByDevice);
         }
       } catch (error) {
         state.busy = false;
@@ -2299,6 +2326,7 @@
           if (error.message.indexOf("HTTP 404") === -1) throw error;
         }
       }));
+      applyParameterUnitOverrides(nextReadings);
       recordTrendSamples(nextReadings);
       latestByDevice = nextReadings;
       lastRefreshAt = Date.now();
