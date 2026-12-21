@@ -893,7 +893,8 @@
       '<div class="parameter-dialog" role="dialog" aria-modal="true" ' +
       'aria-labelledby="parameter-dialog-title">' +
       '<button type="button" class="parameter-dialog-close" data-close-parameter-dialog ' +
-      'aria-label="Close parameters">×</button>' +
+      'aria-label="Close parameters"><svg viewBox="0 0 16 16" aria-hidden="true">' +
+      '<path d="m4 4 8 8m0-8-8 8"></path></svg></button>' +
       renderDeviceParameterPanel(device) +
       "</div></div>";
   }
@@ -2042,7 +2043,7 @@
       '</span></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Device ID</th>' +
       "<th>Name</th><th>Location</th><th>Model</th><th>SIM phone</th><th>SIM expiry / alert</th>" +
       "<th>State</th><th>DynamoDB</th>" +
-      "<th>S3 archive</th><th>Actions</th></tr></thead><tbody>" +
+      '<th>S3 archive</th><th class="actions-column-heading">Actions</th></tr></thead><tbody>' +
       (rows || '<tr><td colspan="10">No flowmeters are registered for this organization.</td></tr>') +
       "</tbody></table></div></section>",
       '<p class="production-note">SIM expiry reminders appear beside the affected device starting 7 days before expiry and continue after expiry. They are shown in the dashboard only; no email is sent. These controls apply to future periodic summary telemetry; alarm records keep their existing DynamoDB handling. Storage is enabled by default for new and existing flowmeters. A setting change is sent to the device and applies when it receives the update; if it is offline, the retained setting is applied after reconnecting. DynamoDB summaries expire after about 90 days. When S3 is enabled, the existing Firehose pipeline archives summaries to S3 after its normal buffer interval (up to about 15 minutes), not after 90 days. S3 requires DynamoDB storage. Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately.</p>',
