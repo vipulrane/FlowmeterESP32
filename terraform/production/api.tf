@@ -68,11 +68,18 @@ resource "aws_iam_role_policy" "api_data" {
       {
         Effect = "Allow"
         Action = [
-          "iot:CreateJob",
           "iot:DescribeJob",
           "iot:ListJobExecutionsForJob"
         ]
         Resource = "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:job/*"
+      },
+      {
+        Effect = "Allow"
+        Action = ["iot:CreateJob"]
+        Resource = [
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:job/*",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:thing/*"
+        ]
       },
       {
         Effect   = "Allow"
