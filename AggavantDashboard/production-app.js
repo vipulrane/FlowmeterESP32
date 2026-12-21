@@ -979,9 +979,9 @@
 
   function simExpiryMessage(days) {
     return days < 0
-      ? "SIM expired " + Math.abs(days) + (days === -1 ? " day ago" : " days ago")
-      : days === 0 ? "SIM expires today" :
-        "SIM expires in " + days + (days === 1 ? " day" : " days");
+      ? "Recharge expired " + Math.abs(days) + (days === -1 ? " day ago" : " days ago")
+      : days === 0 ? "Recharge expires today" :
+        "Recharge expires in " + days + (days === 1 ? " day" : " days");
   }
 
   function simExpiryNoticeMarkup(device) {
