@@ -2032,8 +2032,10 @@
       '<p class="company-logo-help">Upload a logo for ' + escapeHtml(selectedCompanyName) +
       '. It appears in the header for this company’s users.</p>',
       '<div class="form-field"><label for="company-logo-input">Logo image</label>',
-      '<input id="company-logo-input" name="companyLogo" type="file" ' +
-      'accept="image/png,image/jpeg,image/webp" required></div>',
+      '<div class="company-logo-file-picker"><span class="company-logo-file-button" aria-hidden="true">Choose File</span>',
+      '<span id="company-logo-file-name" class="company-logo-file-name" aria-live="polite">No file chosen</span>',
+      '<input id="company-logo-input" class="company-logo-file-input" name="companyLogo" type="file" ' +
+      'accept="image/png,image/jpeg,image/webp" required></div></div>',
       '<small class="company-logo-help">PNG, JPEG, or WebP · maximum 2 MB</small>',
       '<button class="button primary" type="submit"' + (companyId ? "" : " disabled") +
       '>Upload logo</button></form></section>',
@@ -2817,7 +2819,11 @@
       }
     });
     app.addEventListener("change", function (event) {
-      if (event.target.id === "parameter-unit-category") {
+      if (event.target.id === "company-logo-input") {
+        var selectedLogo = event.target.files && event.target.files[0];
+        document.getElementById("company-logo-file-name").textContent =
+          selectedLogo ? selectedLogo.name : "No file chosen";
+      } else if (event.target.id === "parameter-unit-category") {
         var parameterState = deviceParameterState(parameterDialogDeviceId);
         if (!parameterState.values) return;
         var flowUnitSelect = document.getElementById("parameter-flow-unit");
