@@ -102,7 +102,7 @@ button { cursor: pointer; }
 .company-header { align-items: center; display: flex; flex: 1; justify-content: center; min-width: 0; padding: 0 12px; }
 .company-header[hidden] { display: none; }
 .company-header-name { color: #102d70; font-size: 15px; font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.company-header-logo { display: block; max-height: 40px; max-width: 200px; object-fit: contain; width: auto; }
+.company-header-logo { display: block; height: 48px; max-width: 240px; object-fit: contain; width: auto; }
 .company-header-logo[hidden] { display: none; }
 .topbar-right { align-items: center; display: flex; gap: 13px; }
 .live-status { align-items: center; color: #14a95e; display: inline-flex; font-size: 11px; font-weight: 600; gap: 7px; }
@@ -423,7 +423,7 @@ button { cursor: pointer; }
   .tenant-select > span { font-size: 16px; }
   .tenant-select select { font-size: 10px; max-width: 125px; }
   .company-header { padding: 0 4px; }
-  .company-header-logo { max-height: 34px; max-width: 120px; }
+  .company-header-logo { height: 40px; max-width: 150px; }
   .company-header-name { font-size: 12px; }
   .live-status { font-size: 0; gap: 0; }
   .live-status i { height: 9px; width: 9px; }
