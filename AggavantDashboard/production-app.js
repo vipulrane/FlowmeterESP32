@@ -1060,6 +1060,9 @@
 
   function deviceCard(device) {
     var id = String(device.deviceId || "");
+    var deviceName = String(device.name || "").trim();
+    var displayName = deviceName || id;
+    var showDeviceId = Boolean(deviceName && deviceName !== id);
     var reading = latestByDevice.get(id);
     var timestamp = reading ? Number(reading.timestamp) : 0;
     var online = readingIsFresh(reading);
@@ -1070,8 +1073,10 @@
 
     return [
       '<article class="device-card">',
-      '<div class="device-card-head"><span class="device-id">', escapeHtml(id), "</span>",
-      '<div class="device-connection-group"><span class="status-pill ', statusClass, '">', status,
+      '<div class="device-card-head"><div class="device-card-title">',
+      '<strong class="device-name">', escapeHtml(displayName), "</strong>",
+      showDeviceId ? '<span class="device-id">' + escapeHtml(id) + "</span>" : "",
+      '</div><div class="device-connection-group"><span class="status-pill ', statusClass, '">', status,
       "</span>", deviceConnectionMarkup(reading, online), "</div></div>",
       '<div class="device-company">', escapeHtml(device.companyName || device.companyId || "—"), "</div>",
       '<div class="device-location">⌖ ', escapeHtml(device.plant || "Location not set"), "</div>",

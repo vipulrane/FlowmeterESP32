@@ -203,8 +203,11 @@ button { cursor: pointer; }
 .device-panel { min-width: 0; }
 .device-grid { display: grid; gap: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .device-card { border: 1px solid #e0e8f4; border-radius: 9px; box-shadow: 0 1px 3px rgba(28, 62, 112, .06); min-width: 0; padding: 9px; }
-.device-card-head { align-items: center; display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
-.device-connection-group { align-items: center; display: inline-flex; flex: 0 0 auto; gap: 5px; }
+.device-card-head { align-items: flex-start; display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
+.device-card-title { display: flex; flex: 1 1 120px; flex-direction: column; gap: 2px; min-width: 0; }
+.device-name { color: #18376f; font-size: 12px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+.device-id { color: #617493; font-size: 9px; font-weight: 500; overflow-wrap: anywhere; }
+.device-connection-group { align-items: center; align-self: flex-start; display: inline-flex; flex: 0 0 auto; gap: 5px; }
 .connection-mark { align-items: center; color: #3876a8; display: inline-flex; font-size: 9px; gap: 2px; white-space: nowrap; }
 .connection-mark svg { fill: none; height: 13px; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; width: 13px; }
 .connection-mark svg circle { fill: currentColor; stroke: none; }
@@ -215,7 +218,6 @@ button { cursor: pointer; }
 .signal-meter.medium .signal-bar.active { fill: #d69a16; }
 .signal-meter.weak .signal-bar.active { fill: #e25555; }
 .signal-meter.stale .signal-bar.active { fill: #9aa6b8; }
-.device-id { color: #18376f; flex: 1 1 auto; font-size: 12px; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
 .status-pill { align-items: center; background: #e8f9ef; border-radius: 20px; color: #0baf56; display: inline-flex; font-size: 9px; font-weight: 600; gap: 4px; padding: 3px 7px; white-space: nowrap; }
 .status-pill::before { background: currentColor; border-radius: 50%; content: ""; height: 6px; width: 6px; }
 .status-pill.offline { background: #fff0f0; color: #e93d46; }
