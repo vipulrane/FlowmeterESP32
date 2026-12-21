@@ -977,15 +977,27 @@
     return Math.round((expiryUtc - todayUtc) / 86400000);
   }
 
-  function simExpiryNoticeMarkup(device) {
-    var days = simExpiryDaysRemaining(device.simExpiryDate);
-    if (days === null || days > 7) return "";
-    var message = days < 0
+  function simExpiryMessage(days) {
+    return days < 0
       ? "SIM expired " + Math.abs(days) + (days === -1 ? " day ago" : " days ago")
       : days === 0 ? "SIM expires today" :
         "SIM expires in " + days + (days === 1 ? " day" : " days");
+  }
+
+  function simExpiryNoticeMarkup(device) {
+    var days = simExpiryDaysRemaining(device.simExpiryDate);
+    if (days === null || days > 7) return "";
+    var message = simExpiryMessage(days);
     return '<div class="sim-expiry-notice' + (days < 0 ? " expired" : "") +
       '" role="status">⚠ ' + escapeHtml(message) + "</div>";
+  }
+
+  function simExpiryIndicatorMarkup(device) {
+    var days = simExpiryDaysRemaining(device.simExpiryDate);
+    if (days === null || days > 7) return "";
+    var message = escapeHtml(simExpiryMessage(days));
+    return '<span class="sim-expiry-indicator' + (days < 0 ? " expired" : "") +
+      '" role="img" tabindex="0" aria-label="' + message + '" title="' + message + '">!</span>';
   }
 
   function deviceCard(device) {
@@ -1571,7 +1583,7 @@
         escapeHtml(device.name || "—") + "</td><td>" + escapeHtml(device.plant || "—") +
         "</td><td>" + escapeHtml(device.model || "—") + "</td><td>" +
         escapeHtml(device.simPhoneNumber || "—") + "</td><td>" +
-        escapeHtml(device.simExpiryDate || "—") + simExpiryNoticeMarkup(device) + "</td><td>" +
+        escapeHtml(device.simExpiryDate || "—") + simExpiryIndicatorMarkup(device) + "</td><td>" +
         escapeHtml(inactive ? "Inactive" : "Active") + "</td><td>" +
         '<button type="button" class="storage-switch" role="switch" aria-checked="' +
         storeInDynamo + '" aria-label="' + (storeInDynamo ? "Disable" : "Enable") +
