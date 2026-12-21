@@ -1979,10 +1979,13 @@
   }
 
   function firmwareCatalogOptionLabel(firmware) {
-    var sizeKb = Math.max(1, Math.ceil(Number(firmware.sizeBytes || 0) / 1024));
-    var checksum = String(firmware.sha256 || "").slice(0, 8);
-    return String(firmware.version || "Unknown version") + " · " + sizeKb + " KB" +
-      (checksum ? " · " + checksum : "");
+    return String(firmware.version || "Unknown version");
+  }
+
+  function firmwareUploadHelpText(version) {
+    var fileVersion = String(version || "").trim() || "<version>";
+    return "Maximum 1,900,000 bytes; use an OTA-compatible partition scheme. Stored as " +
+      fileVersion + ".bin; uploading the same version replaces its image.";
   }
 
   function renderFirmwareCatalogOptions() {
@@ -2099,15 +2102,15 @@
       '<form class="firmware-update-form" data-admin-form="firmware">',
       '<div class="firmware-upload-fields">',
       '<div class="form-field"><label for="firmware-version-input">Firmware version</label>',
-      '<input id="firmware-version-input" name="version" maxlength="64" required placeholder="1.2.3" ' +
-      'pattern="(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?"></div>',
+      '<input id="firmware-version-input" name="version" maxlength="64" required placeholder="1.1.1" ' +
+      'pattern="(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)"></div>',
       '<div class="form-field"><label for="firmware-image-input">Firmware image (.bin)</label>',
       '<div class="company-logo-file-picker firmware-image-file-picker">',
       '<span class="company-logo-file-button" aria-hidden="true">Choose File</span>',
       '<span id="firmware-image-file-name" class="company-logo-file-name" aria-live="polite">No file chosen</span>',
       '<input id="firmware-image-input" class="company-logo-file-input" name="firmwareImage" type="file" ' +
       'accept=".bin,application/octet-stream" required></div>',
-      '<small id="firmware-image-help" class="company-logo-help">Maximum 1,900,000 bytes. Use an OTA-compatible partition scheme.</small></div>',
+      '<small id="firmware-image-help" class="company-logo-help">Maximum 1,900,000 bytes; use an OTA-compatible partition scheme. Stored as &lt;version&gt;.bin; uploading the same version replaces its image.</small></div>',
       '</div>',
       '<div class="form-field"><label for="firmware-catalog-input">Select firmware</label>',
       '<select id="firmware-catalog-input" class="firmware-catalog-select" name="firmwareKey" size="5">',
@@ -2386,7 +2389,7 @@
       : "No file chosen";
     imageHelp.textContent = selectedFirmware
       ? "This saved image will be scheduled without uploading it again."
-      : "Maximum 1,900,000 bytes. Use an OTA-compatible partition scheme.";
+      : firmwareUploadHelpText(versionInput.value);
     if (submitButton && !firmwareUploadInProgress) {
       submitButton.textContent = selectedFirmware
         ? "Schedule selected firmware" : "Upload and schedule update";
@@ -2639,9 +2642,9 @@
         var targetDeviceIds = values.getAll("deviceIds").map(function (deviceId) {
           return String(deviceId);
         });
-        if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(
+        if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(
           firmwareVersion)) {
-          throw new Error("Enter a semantic firmware version, such as 1.2.3.");
+          throw new Error("Enter a firmware version in X.Y.Z format, such as 1.1.1.");
         }
         if (!selectedFirmware && (!firmwareFile || !firmwareFile.name.toLowerCase().endsWith(".bin") ||
             firmwareFile.size < 1 || firmwareFile.size > 1900000)) {
@@ -3058,6 +3061,13 @@
       }
     });
     app.addEventListener("input", function (event) {
+      if (event.target.id === "firmware-version-input") {
+        var firmwareHelp = document.getElementById("firmware-image-help");
+        if (firmwareHelp && !event.target.readOnly) {
+          firmwareHelp.textContent = firmwareUploadHelpText(event.target.value);
+        }
+        return;
+      }
       if (event.target.id === "device-search") {
         deviceSearch = event.target.value;
         renderDeviceList();

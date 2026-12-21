@@ -42,6 +42,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
@@ -115,13 +116,50 @@ class ApiHandlerSecurityTest {
         APIGatewayV2HTTPEvent event = authorizedRequest(
                 "admin-1", "/v1/admin/firmware/uploads", "POST",
                 Map.of("cognito:groups", "[\"SuperAdmin\"]"),
-                "{\"version\":\"../firmware\",\"sizeBytes\":1024,\"sha256\":\""
+                "{\"version\":\"1.2.3-beta\",\"sizeBytes\":1024,\"sha256\":\""
                         + "a".repeat(64) + "\"}");
 
         var response = handler.handleRequest(event, null);
 
         assertEquals(400, response.getStatusCode());
-        assertTrue(response.getBody().contains("semantic version"));
+        assertTrue(response.getBody().contains("three numeric components"));
+    }
+
+    @Test
+    void firmwareUploadsUseVersionAsStableObjectKey() throws Exception {
+        String checksum = "a".repeat(64);
+        S3Presigner presigner = S3Presigner.builder()
+                .region(Region.AP_SOUTH_1)
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create("test-access-key", "test-secret-key")))
+                .build();
+        try {
+            ApiHandler handler = new ApiHandler(null, null, "devices", "memberships",
+                    "summaries", "alarms", "companies", "preferences", "pool",
+                    null, null, "dashboard-bucket", "device-parameter-commands",
+                    null, presigner, "firmware-bucket");
+            APIGatewayV2HTTPEvent firstUpload = authorizedRequest(
+                    "admin-1", "/v1/admin/firmware/uploads", "POST",
+                    Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                    "{\"version\":\"1.1.1\",\"sizeBytes\":1024,\"sha256\":\""
+                            + checksum + "\"}");
+            APIGatewayV2HTTPEvent replacementUpload = authorizedRequest(
+                    "admin-1", "/v1/admin/firmware/uploads", "POST",
+                    Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                    "{\"version\":\"1.1.1\",\"sizeBytes\":2048,\"sha256\":\""
+                            + "b".repeat(64) + "\"}");
+
+            JsonNode firstResponse = new ObjectMapper().readTree(
+                    handler.handleRequest(firstUpload, null).getBody());
+            JsonNode replacementResponse = new ObjectMapper().readTree(
+                    handler.handleRequest(replacementUpload, null).getBody());
+
+            assertEquals("firmware/1.1.1.bin", firstResponse.path("firmwareKey").asText());
+            assertEquals(firstResponse.path("firmwareKey").asText(),
+                    replacementResponse.path("firmwareKey").asText());
+        } finally {
+            presigner.close();
+        }
     }
 
     @Test
@@ -159,7 +197,7 @@ class ApiHandlerSecurityTest {
                         return ListObjectsV2Response.builder()
                                 .contents(
                                         S3Object.builder()
-                                                .key("firmware/1.2.3/" + checksum + ".bin")
+                                                .key("firmware/1.2.3.bin")
                                                 .size(1024L)
                                                 .lastModified(Instant.parse("2026-12-20T10:00:00Z"))
                                                 .build(),
@@ -168,10 +206,21 @@ class ApiHandlerSecurityTest {
                                                 .size(512L)
                                                 .build(),
                                         S3Object.builder()
-                                                .key("firmware/2.0.0/" + "b".repeat(64) + ".bin")
+                                                .key("firmware/2.0.0.bin")
                                                 .size(2_000_000L)
                                                 .build())
                                 .isTruncated(false)
+                                .build();
+                    }
+                    if ("headObject".equals(method.getName())) {
+                        HeadObjectRequest request = (HeadObjectRequest) arguments[0];
+                        return HeadObjectResponse.builder()
+                                .contentLength(request.key().startsWith("firmware/2.0.0")
+                                        ? 2_000_000L : 1024L)
+                                .metadata(Map.of(
+                                        "firmware-version", request.key().contains("2.0.0") ? "2.0.0" : "1.2.3",
+                                        "sha256", request.key().contains("2.0.0")
+                                                ? "b".repeat(64) : checksum))
                                 .build();
                     }
                     throw new UnsupportedOperationException("Unexpected S3 operation: " + method.getName());
@@ -198,7 +247,7 @@ class ApiHandlerSecurityTest {
     @Test
     void superAdminCanScheduleVerifiedFirmwareForRegisteredThing() throws Exception {
         String checksum = "a".repeat(64);
-        String firmwareKey = "firmware/1.2.3/" + checksum + ".bin";
+        String firmwareKey = "firmware/1.2.3.bin";
         Map<String, AttributeValue> device = Map.of(
                 "deviceId", AttributeValue.builder().s("meter-1").build(),
                 "state", AttributeValue.builder().s("active").build());
@@ -218,6 +267,7 @@ class ApiHandlerSecurityTest {
                     if ("headObject".equals(method.getName())) {
                         return HeadObjectResponse.builder()
                                 .contentLength(1024L)
+                                .versionId("v1")
                                 .metadata(Map.of("firmware-version", "1.2.3", "sha256", checksum))
                                 .build();
                     }
@@ -264,6 +314,7 @@ class ApiHandlerSecurityTest {
             assertEquals("1.2.3", jobDocument.path("firmwareVersion").asText());
             assertEquals(checksum, jobDocument.path("sha256").asText());
             assertTrue(jobDocument.path("firmwareUrl").asText().startsWith("https://"));
+            assertTrue(jobDocument.path("firmwareUrl").asText().contains("versionId=v1"));
             assertEquals(1024, jobDocument.path("sizeBytes").asInt());
         } finally {
             presigner.close();

@@ -86,7 +86,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private static final Pattern EMAIL_PATTERN = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
     private static final Pattern SIM_PHONE_PATTERN = Pattern.compile("\\+?[0-9][0-9 ()-]{4,30}");
     private static final Pattern FIRMWARE_VERSION_PATTERN = Pattern.compile(
-            "(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?");
+            "(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)");
     private static final Pattern SHA256_PATTERN = Pattern.compile("[a-fA-F0-9]{64}");
 
     private final DynamoDbClient dynamo;
@@ -541,25 +541,41 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                     .build());
             for (S3Object object : page.contents()) {
                 String key = object.key();
-                String[] parts = key.split("/", -1);
-                if (parts.length != 3 || !"firmware".equals(parts[0])
-                        || !FIRMWARE_VERSION_PATTERN.matcher(parts[1]).matches()
-                        || !parts[2].matches("[a-fA-F0-9]{64}\\.bin")
-                        || object.size() < 1 || object.size() > MAX_FIRMWARE_BYTES) {
+                if (!key.startsWith("firmware/") || !key.endsWith(".bin")) {
                     continue;
                 }
-                String sha256 = parts[2].substring(0, parts[2].length() - 4)
-                        .toLowerCase(java.util.Locale.ROOT);
-                if (!firmwareKey(parts[1], sha256).equals(key)) {
+                String version = key.substring("firmware/".length(), key.length() - ".bin".length());
+                if (!FIRMWARE_VERSION_PATTERN.matcher(version).matches()
+                        || !firmwareKey(version).equals(key)) {
                     continue;
                 }
-                firmware.add(Map.of(
-                        "version", parts[1],
-                        "firmwareKey", key,
-                        "sha256", sha256,
-                        "sizeBytes", object.size(),
-                        "lastModified", object.lastModified() == null
-                                ? Instant.EPOCH.toString() : object.lastModified().toString()));
+                try {
+                    var firmwareObject = s3.headObject(HeadObjectRequest.builder()
+                            .bucket(firmwareBucket)
+                            .key(key)
+                            .build());
+                    Map<String, String> firmwareMetadata = firmwareObject.metadata() == null
+                            ? Map.of() : firmwareObject.metadata();
+                    String sha256 = firmwareMetadata.get("sha256");
+                    if (firmwareObject.contentLength() == null
+                            || firmwareObject.contentLength() < 1
+                            || firmwareObject.contentLength() > MAX_FIRMWARE_BYTES
+                            || !version.equals(firmwareMetadata.get("firmware-version"))
+                            || sha256 == null || !SHA256_PATTERN.matcher(sha256).matches()) {
+                        continue;
+                    }
+                    firmware.add(Map.of(
+                            "version", version,
+                            "firmwareKey", key,
+                            "sha256", sha256.toLowerCase(java.util.Locale.ROOT),
+                            "sizeBytes", firmwareObject.contentLength(),
+                            "lastModified", object.lastModified() == null
+                                    ? Instant.EPOCH.toString() : object.lastModified().toString()));
+                } catch (S3Exception e) {
+                    if (e.statusCode() != 404) {
+                        throw e;
+                    }
+                }
             }
             continuationToken = Boolean.TRUE.equals(page.isTruncated())
                     ? page.nextContinuationToken() : null;
@@ -579,7 +595,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         if (s3Presigner == null || firmwareBucket == null || firmwareBucket.isBlank()) {
             throw new IllegalStateException("Firmware storage is not configured");
         }
-        String key = firmwareKey(version, sha256);
+        String key = firmwareKey(version);
 
         PutObjectRequest putObject = PutObjectRequest.builder()
                 .bucket(firmwareBucket)
@@ -610,8 +626,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         String version = requiredFirmwareVersion(body);
         String sha256 = requiredSha256(body);
         String firmwareKey = requiredString(body, "firmwareKey", 200);
-        if (!firmwareKey.equals(firmwareKey(version, sha256))) {
-            throw new BadRequestException("'firmwareKey' does not match the requested version and checksum");
+        if (!firmwareKey.equals(firmwareKey(version))) {
+            throw new BadRequestException("'firmwareKey' does not match the requested version");
         }
         Object rawDeviceIds = body.get("deviceIds");
         if (!(rawDeviceIds instanceof List<?> values) || values.isEmpty()
@@ -630,11 +646,13 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         }
 
         var firmwareObject = getFirmwareObject(firmwareKey);
+        Map<String, String> firmwareMetadata = firmwareObject.metadata() == null
+                ? Map.of() : firmwareObject.metadata();
         if (firmwareObject.contentLength() == null
                 || firmwareObject.contentLength() < 1
                 || firmwareObject.contentLength() > MAX_FIRMWARE_BYTES
-                || !version.equals(firmwareObject.metadata().get("firmware-version"))
-                || !sha256.equals(firmwareObject.metadata().get("sha256"))) {
+                || !version.equals(firmwareMetadata.get("firmware-version"))
+                || !sha256.equals(firmwareMetadata.get("sha256"))) {
             throw new BadRequestException("Uploaded firmware is missing or its metadata does not match");
         }
 
@@ -662,12 +680,15 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             }
         }
 
+        GetObjectRequest.Builder firmwareDownload = GetObjectRequest.builder()
+                .bucket(firmwareBucket)
+                .key(firmwareKey);
+        if (firmwareObject.versionId() != null && !firmwareObject.versionId().isBlank()) {
+            firmwareDownload.versionId(firmwareObject.versionId());
+        }
         var firmwareUrl = s3Presigner.presignGetObject(GetObjectPresignRequest.builder()
                 .signatureDuration(Duration.ofDays(7))
-                .getObjectRequest(GetObjectRequest.builder()
-                        .bucket(firmwareBucket)
-                        .key(firmwareKey)
-                        .build())
+                .getObjectRequest(firmwareDownload.build())
                 .build()).url().toString();
         String jobDocument;
         try {
@@ -740,7 +761,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private static String requiredFirmwareVersion(Map<String, Object> body) {
         String version = requiredString(body, "version", 64);
         if (!FIRMWARE_VERSION_PATTERN.matcher(version).matches()) {
-            throw new BadRequestException("'version' must be a semantic version such as 1.2.3");
+            throw new BadRequestException("'version' must use three numeric components, such as 1.1.1");
         }
         return version;
     }
@@ -753,8 +774,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return sha256;
     }
 
-    private static String firmwareKey(String version, String sha256) {
-        return "firmware/" + version + "/" + sha256 + ".bin";
+    private static String firmwareKey(String version) {
+        return "firmware/" + version + ".bin";
     }
 
     private void updateCompanyLogoKey(String companyId, String logoKey) {

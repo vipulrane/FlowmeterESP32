@@ -21,12 +21,14 @@ cannot receive a firmware job.
 ## Publishing an update
 
 1. Set `FLOWMETER_FIRMWARE_VERSION` in `FlowmeterESP32/Config.h` to the new
-   semantic version, for example `1.0.1`.
+   numeric `X.Y.Z` version, for example `1.1.1`.
 2. Build the sketch and select its application `.bin` file (not the bootloader
    or partition-table binary).
 3. In the dashboard, open **Device Management** and choose the organization.
    Select a previously uploaded firmware image, or enter its version and choose
-   a new `.bin` image. Select the active flowmeters and schedule the update.
+   a new `.bin` image. Images are stored as `firmware/<version>.bin`; uploading
+   a version again replaces the current image for that version. Select the
+   active flowmeters and schedule the update.
 4. Monitor each device's AWS IoT Job status. Keep devices powered and online
    during the update. Cellular downloads use the SIM's data plan and can take
    longer than Wi-Fi.
