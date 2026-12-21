@@ -1217,9 +1217,13 @@
         "Current flow: " + formatNumber(sample.currentFlowRate, 2) + " " + unit
       ].join("\n"));
       var title = "<title>" + tooltip + "</title>";
+      var isLatest = index === samples.length - 1;
       return [
+        isLatest ? '<circle class="chart-dot-halo" cx="' + x(index) + '" cy="' +
+          y(sample.currentFlowRate) + '" r="8"/>' : "",
         '<circle class="chart-dot" cx="' + x(index) + '" cy="' +
-          y(sample.currentFlowRate) + '" r="2.5"/>',
+          y(sample.currentFlowRate) + '" r="' + (isLatest ? "4" : "2.5") +
+          '"' + (isLatest ? ' data-latest="true"' : "") + "/>",
         '<circle class="chart-hit-target" cx="' + x(index) + '" cy="' +
           y(sample.currentFlowRate) + '" r="8">' + title + "</circle>"
       ].join("");
@@ -1378,7 +1382,7 @@
       '</div><div class="device-connection-group"><span class="status-pill ', statusClass, '">', status,
       "</span>", deviceConnectionMarkup(reading, online), "</div></div>",
       '<div class="device-location">⌖ ', escapeHtml(device.plant || "Location not set"), "</div>",
-      simExpiryNoticeMarkup(device),
+      '<div class="device-expiry-slot">', simExpiryNoticeMarkup(device), "</div>",
       '<div class="device-reading"><div class="reading-value">', flow,
       online ? " <small>" + escapeHtml(flowUnit(device, reading)) + "</small>" : "",
       "</div>", deviceMiniChart(online), "</div>",
@@ -2012,9 +2016,6 @@
       'name="plant" maxlength="120" value="' + escapeHtml(editing ? editing.plant || "" : "") + '"></div>',
       '<div class="form-field"><label for="device-model-input">Model</label><input id="device-model-input" ' +
       'name="model" maxlength="80" value="' + escapeHtml(editing ? editing.model || "" : "") + '"></div>',
-      '<div class="form-field"><label for="device-unit-input">Flow unit label</label><input id="device-unit-input" ' +
-      'name="flowUnitLabel" maxlength="40" value="' +
-      escapeHtml(editing ? editing.flowUnitLabel || "" : "") + '"></div>',
       '<div class="form-field"><label for="device-sim-phone-input">SIM phone number</label><input id="device-sim-phone-input" ' +
       'name="simPhoneNumber" type="tel" maxlength="32" autocomplete="off" ' +
       'pattern="\\+?[0-9][0-9 ()-]{4,30}" title="Enter an international phone number with 6-15 digits." value="' +
@@ -2467,7 +2468,6 @@
           name: values.get("name"),
           plant: values.get("plant"),
           model: values.get("model"),
-          flowUnitLabel: values.get("flowUnitLabel"),
           simPhoneNumber: values.get("simPhoneNumber"),
           simExpiryDate: values.get("simExpiryDate")
         };
