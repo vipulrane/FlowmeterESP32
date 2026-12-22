@@ -383,6 +383,8 @@ button { cursor: pointer; }
 .firmware-schedule-fields { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
 .firmware-workflow-section .form-field { align-content: start; margin: 0; min-width: 0; }
 .firmware-workflow-section .form-field label { line-height: 1.4; min-height: 1.4em; }
+.firmware-target-heading { display: grid; gap: 3px; }
+.firmware-current-version { color: #53657f; font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
 .firmware-workflow-section input[type="file"] { min-height: 35px; }
 .firmware-workflow-section .firmware-catalog-select,
 .firmware-workflow-section .form-field select[multiple] { box-sizing: border-box; height: 112px; min-height: 112px; padding: 6px; }
@@ -391,14 +393,28 @@ button { cursor: pointer; }
 .firmware-upload-feedback:empty { display: none; }
 .firmware-upload-feedback.success { color: #16834a; }
 .firmware-update-panel > .production-note { background: #f7faff; border: 1px solid #e4ecf8; border-left: 3px solid #0872eb; border-radius: 7px; line-height: 1.55; margin: 0 16px 16px; overflow-wrap: anywhere; padding: 11px 13px; }
-.firmware-job-status { border-top: 1px solid #e8edf5; color: #40577f; font-size: 11px; margin-top: 6px; padding: 12px 14px; }
-.firmware-job-status ul { display: flex; flex-wrap: wrap; gap: 8px 18px; list-style: none; margin: 8px 0 0; padding: 0; }
-.firmware-execution { flex: 1 1 280px; min-width: 240px; }
+.firmware-job-status { align-items: center; border-top: 1px solid #e8edf5; color: #40577f; display: flex; flex-wrap: wrap; font-size: 11px; gap: 8px 14px; margin-top: 6px; padding: 12px 14px; }
+.firmware-job-status .button { margin-left: auto; }
+.firmware-progress-backdrop { align-items: center; background: rgba(15, 30, 55, .62); display: flex; inset: 0; justify-content: center; overflow-y: auto; padding: 20px; position: fixed; z-index: 1100; }
+.firmware-progress-backdrop[hidden] { display: none; }
+.firmware-progress-dialog { background: #fff; border: 1px solid #dfe8f3; border-radius: 14px; box-shadow: 0 20px 60px rgba(11, 31, 65, .25); max-height: calc(100vh - 40px); max-width: 760px; overflow-y: auto; padding: 24px; position: relative; width: 100%; }
+.firmware-progress-dialog h2 { color: #193872; font-size: 18px; margin: 0 40px 18px 0; }
+.firmware-progress-close { align-items: center; background: #f3f6fb; border: 0; border-radius: 50%; color: #40577f; cursor: pointer; display: inline-flex; font-size: 22px; height: 32px; justify-content: center; line-height: 1; padding: 0; position: absolute; right: 16px; top: 14px; width: 32px; }
+.firmware-progress-close:hover { background: #e7edf7; }
+.firmware-progress-dialog-summary { color: #40577f; font-size: 12px; }
+.firmware-progress-dialog-summary > ul { display: grid; gap: 12px; list-style: none; margin: 14px 0 0; padding: 0; }
+.firmware-execution { background: #f8fbff; border: 1px solid #e6edf6; border-radius: 10px; min-width: 0; padding: 14px; }
+.firmware-progress-empty { color: #687b99; margin: 14px 0 0; }
 .firmware-progress-phase { color: #687b99; display: block; font-size: 10px; margin-top: 4px; overflow-wrap: anywhere; }
-.firmware-progress-list { display: grid; gap: 7px; margin-top: 8px; max-width: 460px; }
-.firmware-progress-label { display: flex; font-size: 10px; justify-content: space-between; margin-bottom: 3px; }
-.firmware-progress-track { background: #e8edf5; border-radius: 999px; height: 7px; overflow: hidden; }
-.firmware-progress-track span { background: #0872eb; border-radius: inherit; display: block; height: 100%; transition: width .3s ease; }
+.firmware-progress-list { display: grid; gap: 14px; margin-top: 12px; }
+.firmware-progress-label { color: #526785; display: flex; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+.firmware-progress-track { background: #fff; border: 3px solid #00d980; border-radius: 999px; box-sizing: border-box; height: 42px; overflow: hidden; padding: 4px; position: relative; }
+.firmware-progress-meter { appearance: none; background: transparent; border: 0; border-radius: 999px; display: block; height: 100%; margin: 0; width: 100%; }
+.firmware-progress-meter::-webkit-progress-bar { background: transparent; border-radius: 999px; }
+.firmware-progress-meter::-webkit-progress-value { background: linear-gradient(90deg, #00a86b, #00e676); border-radius: 999px; transition: width .5s ease; }
+.firmware-progress-meter::-moz-progress-bar { background: linear-gradient(90deg, #00a86b, #00e676); border-radius: 999px; transition: width .5s ease; }
+.firmware-progress-value { color: #008c58; font-size: 14px; font-weight: 800; left: 50%; line-height: 1; position: absolute; top: 50%; transform: translate(-50%, -50%); }
+.firmware-progress-value.is-filled { color: #fff; text-shadow: 0 1px 3px rgba(0, 94, 58, .7); }
 .mini-kpi { border: 1px solid #e8edf5; border-radius: 8px; margin: 8px 0; padding: 10px; }
 .mini-kpi span { color: #71819a; display: block; font-size: 9px; }
 .mini-kpi strong { color: #193872; display: block; font-size: 16px; margin-top: 4px; }
@@ -495,6 +511,9 @@ button { cursor: pointer; }
   .firmware-workflow-section > .button { align-self: stretch; max-width: none; }
   .firmware-update-panel > .panel-heading { padding: 10px 14px 0; }
   .firmware-update-panel > .company-logo-help { margin-left: 14px; margin-right: 14px; }
+  .firmware-progress-backdrop { padding: 12px; }
+  .firmware-progress-dialog { padding: 18px; }
+  .firmware-progress-track { height: 36px; }
 }
 @media (max-width: 470px) {
   .topbar { padding: 0 8px; }

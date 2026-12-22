@@ -153,7 +153,7 @@ resource "aws_iot_topic_rule" "summaries" {
   description = "Store enabled device summaries in DynamoDB and the buffered S3 archive."
   enabled     = true
   sql_version = "2016-03-23"
-  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality, networkType, signalDbm FROM '${var.mqtt_summary_topic}'"
+  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality, networkType, signalDbm, firmwareVersion FROM '${var.mqtt_summary_topic}'"
 
   dynamodbv2 {
     role_arn = aws_iam_role.iot_rule.arn
@@ -184,7 +184,7 @@ resource "aws_iot_topic_rule" "summaries_dynamo_only" {
   description = "Store enabled device summaries in DynamoDB without S3 archival."
   enabled     = true
   sql_version = "2016-03-23"
-  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality, networkType, signalDbm FROM '${var.mqtt_summary_topic}'"
+  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality, networkType, signalDbm, firmwareVersion FROM '${var.mqtt_summary_topic}'"
 
   dynamodbv2 {
     role_arn = aws_iam_role.iot_rule.arn

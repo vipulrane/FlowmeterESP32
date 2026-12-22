@@ -1023,7 +1023,7 @@ bool publishTelemetrySummary(const TelemetrySummary &summary)
         "\"totalizerDelta\":%.3f,\"avgVelocity\":%.3f,\"flowUnit\":%u,"
         "\"volumeUnit\":%u,\"epdAlarm\":%u,\"excitationAlarm\":%u,"
         "\"alarmCount\":%lu,\"sampleCount\":%lu,\"sequence\":%lu,\"dataQuality\":\"%s\","
-        "\"networkType\":\"%s\",\"signalDbm\":%d}",
+        "\"networkType\":\"%s\",\"signalDbm\":%d,\"firmwareVersion\":\"%s\"}",
         static_cast<unsigned long long>(summary.eventTimeMs),
         static_cast<unsigned long long>(summary.periodStartMs),
         summary.currentFlowRate,
@@ -1042,7 +1042,8 @@ bool publishTelemetrySummary(const TelemetrySummary &summary)
         static_cast<unsigned long>(summary.sequence),
         summary.dataQuality,
         networkType,
-        signalDbm);
+        signalDbm,
+        FLOWMETER_FIRMWARE_VERSION);
 
     if (length <= 0 || static_cast<size_t>(length) >= sizeof(json))
     {
