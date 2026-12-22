@@ -62,7 +62,7 @@ resource "aws_iam_role_policy" "api_data" {
       },
       {
         Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject"]
+        Action   = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"]
         Resource = "${aws_s3_bucket.firmware.arn}/firmware/*"
       },
       {
@@ -72,6 +72,14 @@ resource "aws_iam_role_policy" "api_data" {
           "iot:ListJobExecutionsForJob"
         ]
         Resource = "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:job/*"
+      },
+      {
+        Effect = "Allow"
+        Action = ["iot:DescribeJobExecution"]
+        Resource = [
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:job/*",
+          "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:thing/*"
+        ]
       },
       {
         Effect = "Allow"

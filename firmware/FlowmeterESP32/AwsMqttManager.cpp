@@ -219,7 +219,8 @@ bool rollbackPendingFirmware(const String &jobId, uint32_t previousPartitionAddr
 }
 
 bool publishFirmwareJobUpdate(
-    const String &jobId, const char *status, const String &phase, const String &version)
+    const String &jobId, const char *status, const String &phase, const String &version,
+    int downloadPercent = -1, int installPercent = -1)
 {
     if (!client.connected() || jobId.length() == 0)
     {
@@ -229,6 +230,14 @@ bool publishFirmwareJobUpdate(
     document["status"] = status;
     document["statusDetails"]["phase"] = phase;
     document["statusDetails"]["firmwareVersion"] = version;
+    if (downloadPercent >= 0)
+    {
+        document["statusDetails"]["downloadPercent"] = String(downloadPercent);
+    }
+    if (installPercent >= 0)
+    {
+        document["statusDetails"]["installPercent"] = String(installPercent);
+    }
     char payload[384];
     serializeJson(document, payload, sizeof(payload));
     const String topic = firmwareJobsPrefix() + jobId + "/update";
@@ -286,6 +295,8 @@ bool installFirmwareFromUrl(
     HTTPClient http;
     http.setTimeout(30000);
     http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    Serial.printf("Starting firmware download (%lu bytes expected).\n",
+            static_cast<unsigned long>(expectedSize));
     if (!http.begin(otaClient, url))
     {
         Serial.println("Could not initialize the HTTPS firmware download.");
@@ -294,6 +305,8 @@ bool installFirmwareFromUrl(
 
     int responseCode = http.GET();
     int contentLength = http.getSize();
+    Serial.printf("Firmware server response: HTTP %d, content length %d bytes.\n",
+            responseCode, contentLength);
     if (responseCode != HTTP_CODE_OK || contentLength <= 0
             || static_cast<uint32_t>(contentLength) != expectedSize
             || static_cast<uint32_t>(contentLength) > FLOWMETER_MAX_FIRMWARE_BYTES)
@@ -326,6 +339,11 @@ bool installFirmwareFromUrl(
     uint8_t buffer[1024];
     uint32_t received = 0;
     unsigned long lastProgressAt = millis();
+    unsigned long lastProgressLogAt = lastProgressAt;
+    if (!publishFirmwareJobUpdate(jobId, "IN_PROGRESS", "downloading", version, 0, 0))
+    {
+        Serial.println("Could not report firmware download progress to AWS IoT.");
+    }
     bool transferOk = true;
     while (received < expectedSize)
     {
@@ -355,8 +373,30 @@ bool installFirmwareFromUrl(
         {
             delay(10);
         }
+
+        if (millis() - lastProgressLogAt >= 10000UL)
+        {
+            unsigned long progressPercent =
+                    static_cast<unsigned long>(received) * 100UL / expectedSize;
+            unsigned long installPercent =
+                    static_cast<unsigned long>(Update.progress()) * 100UL / expectedSize;
+            Serial.printf("Firmware download progress: %lu/%lu bytes (%lu%%).\n",
+                    static_cast<unsigned long>(received),
+                    static_cast<unsigned long>(expectedSize),
+                    progressPercent);
+            if (!publishFirmwareJobUpdate(
+                        jobId, "IN_PROGRESS", "downloading", version,
+                        static_cast<int>(progressPercent), static_cast<int>(installPercent)))
+            {
+                Serial.println("Could not report firmware download progress to AWS IoT.");
+            }
+            lastProgressLogAt = millis();
+        }
     }
 
+    Serial.printf("Firmware download finished: %lu/%lu bytes; verifying checksum.\n",
+            static_cast<unsigned long>(received),
+            static_cast<unsigned long>(expectedSize));
     uint8_t digest[32];
     if (!transferOk || received != expectedSize
             || mbedtls_sha256_finish(&shaContext, digest) != 0)
@@ -383,6 +423,11 @@ bool installFirmwareFromUrl(
         http.end();
         Serial.println("Firmware checksum did not match the AWS IoT job.");
         return false;
+    }
+
+    if (!publishFirmwareJobUpdate(jobId, "IN_PROGRESS", "finalizing", version, 100, 100))
+    {
+        Serial.println("Could not report firmware finalization progress to AWS IoT.");
     }
 
     const esp_partition_t *currentPartition = esp_ota_get_running_partition();
@@ -543,9 +588,15 @@ void handleFirmwareJobMessage(const char *topic, const char *message)
     String firmwareUrl = jobDocument["firmwareUrl"] | "";
     String checksum = jobDocument["sha256"] | "";
     uint32_t sizeBytes = jobDocument["sizeBytes"] | 0;
-    if (jobId.length() == 0 || targetThingName != THINGNAME || version.length() == 0
+    bool targetThingMismatch = targetThingName.length() > 0 && targetThingName != THINGNAME;
+    if (jobId.length() == 0 || targetThingMismatch || version.length() == 0
             || jobDocument.isNull())
     {
+        Serial.printf("Firmware job validation failed (jobId=%s, thingName=%s, version=%s, document=%s).\n",
+                jobId.length() == 0 ? "<missing>" : jobId.c_str(),
+                targetThingName.length() == 0 ? "<omitted>" : targetThingName.c_str(),
+                version.length() == 0 ? "<missing>" : version.c_str(),
+                jobDocument.isNull() ? "missing" : "present");
         failFirmwareJob(jobId, "Rejected malformed or mismatched firmware job.", "REJECTED");
         return;
     }

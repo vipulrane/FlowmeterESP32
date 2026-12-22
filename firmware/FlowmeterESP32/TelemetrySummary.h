@@ -1,6 +1,7 @@
 #ifndef TELEMETRY_SUMMARY_H
 #define TELEMETRY_SUMMARY_H
 
+
 #include <Arduino.h>
 
 struct TelemetrySummary

@@ -37,7 +37,17 @@ import software.amazon.awssdk.services.iotdataplane.model.PublishResponse;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.iot.model.CreateJobRequest;
 import software.amazon.awssdk.services.iot.model.CreateJobResponse;
+import software.amazon.awssdk.services.iot.model.DescribeJobExecutionResponse;
+import software.amazon.awssdk.services.iot.model.DescribeJobResponse;
 import software.amazon.awssdk.services.iot.model.DescribeThingResponse;
+import software.amazon.awssdk.services.iot.model.Job;
+import software.amazon.awssdk.services.iot.model.JobExecution;
+import software.amazon.awssdk.services.iot.model.JobExecutionStatus;
+import software.amazon.awssdk.services.iot.model.JobExecutionStatusDetails;
+import software.amazon.awssdk.services.iot.model.JobExecutionSummary;
+import software.amazon.awssdk.services.iot.model.JobExecutionSummaryForJob;
+import software.amazon.awssdk.services.iot.model.JobStatus;
+import software.amazon.awssdk.services.iot.model.ListJobExecutionsForJobResponse;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -319,6 +329,64 @@ class ApiHandlerSecurityTest {
         } finally {
             presigner.close();
         }
+    }
+
+    @Test
+    void firmwareJobStatusIncludesPerDeviceProgressDetails() throws Exception {
+        Map<String, String> progress = Map.of(
+                "phase", "downloading",
+                "downloadPercent", "42",
+                "installPercent", "41",
+                "firmwareVersion", "1.2.3");
+        IotClient iot = (IotClient) Proxy.newProxyInstance(
+                IotClient.class.getClassLoader(),
+                new Class<?>[] { IotClient.class },
+                (proxy, method, arguments) -> {
+                    if ("describeJob".equals(method.getName())) {
+                        return DescribeJobResponse.builder()
+                                .job(Job.builder().jobId("fw-test").status(JobStatus.IN_PROGRESS).build())
+                                .build();
+                    }
+                    if ("listJobExecutionsForJob".equals(method.getName())) {
+                        return ListJobExecutionsForJobResponse.builder()
+                                .executionSummaries(List.of(JobExecutionSummaryForJob.builder()
+                                        .thingArn("arn:aws:iot:ap-south-1:123456789012:thing/meter-1")
+                                        .jobExecutionSummary(JobExecutionSummary.builder()
+                                                .status(JobExecutionStatus.IN_PROGRESS)
+                                                .build())
+                                        .build()))
+                                .build();
+                    }
+                    if ("describeJobExecution".equals(method.getName())) {
+                        return DescribeJobExecutionResponse.builder()
+                                .execution(JobExecution.builder()
+                                        .jobId("fw-test")
+                                        .thingArn("arn:aws:iot:ap-south-1:123456789012:thing/meter-1")
+                                        .status(JobExecutionStatus.IN_PROGRESS)
+                                        .statusDetails(JobExecutionStatusDetails.builder()
+                                                .detailsMap(progress)
+                                                .build())
+                                        .build())
+                                .build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected IoT operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(
+                null, null, "devices", "memberships", "summaries", "alarms",
+                "companies", "preferences", "pool", null, null, null,
+                "device-parameter-commands", iot, null, "firmware-bucket");
+
+        var response = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/admin/firmware/jobs/fw-test", "GET",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"), null), null);
+        JsonNode body = new ObjectMapper().readTree(response.getBody());
+
+        assertEquals(200, response.getStatusCode());
+        assertEquals("meter-1", body.path("executions").get(0).path("deviceId").asText());
+        assertEquals("42", body.path("executions").get(0)
+                .path("statusDetails").path("downloadPercent").asText());
+        assertEquals("41", body.path("executions").get(0)
+                .path("statusDetails").path("installPercent").asText());
     }
 
     @Test

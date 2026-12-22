@@ -37,6 +37,7 @@ import software.amazon.awssdk.services.iotdataplane.IotDataPlaneClient;
 import software.amazon.awssdk.services.iotdataplane.model.PublishRequest;
 import software.amazon.awssdk.services.iot.IotClient;
 import software.amazon.awssdk.services.iot.model.CreateJobRequest;
+import software.amazon.awssdk.services.iot.model.DescribeJobExecutionRequest;
 import software.amazon.awssdk.services.iot.model.DescribeJobRequest;
 import software.amazon.awssdk.services.iot.model.DescribeThingRequest;
 import software.amazon.awssdk.services.iot.model.JobExecutionsRolloutConfig;
@@ -734,9 +735,22 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 .build()).executionSummaries().stream().map(execution -> {
                     String thingArn = execution.thingArn();
                     String deviceId = thingArn.substring(thingArn.lastIndexOf('/') + 1);
+                    var summary = execution.jobExecutionSummary();
+                    Map<String, String> statusDetails = Map.of();
+                    if ("IN_PROGRESS".equals(summary.statusAsString())) {
+                        var executionDetails = iot.describeJobExecution(DescribeJobExecutionRequest.builder()
+                                .jobId(jobId)
+                                .thingName(deviceId)
+                                .build()).execution();
+                        if (executionDetails != null && executionDetails.statusDetails() != null
+                                && executionDetails.statusDetails().hasDetailsMap()) {
+                            statusDetails = executionDetails.statusDetails().detailsMap();
+                        }
+                    }
                     return Map.of(
                             "deviceId", deviceId,
-                            "status", execution.jobExecutionSummary().statusAsString());
+                            "status", summary.statusAsString(),
+                            "statusDetails", statusDetails);
                 }).toList();
         return json(200, Map.of(
                 "jobId", jobId,
