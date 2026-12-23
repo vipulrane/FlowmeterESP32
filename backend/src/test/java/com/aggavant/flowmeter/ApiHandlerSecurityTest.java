@@ -126,7 +126,7 @@ class ApiHandlerSecurityTest {
         APIGatewayV2HTTPEvent event = authorizedRequest(
                 "admin-1", "/v1/admin/firmware/uploads", "POST",
                 Map.of("cognito:groups", "[\"SuperAdmin\"]"),
-                "{\"version\":\"1.2.3-beta\",\"sizeBytes\":1024,\"sha256\":\""
+                "{\"companyId\":\"company-a\",\"version\":\"1.2.3-beta\",\"sizeBytes\":1024,\"sha256\":\""
                         + "a".repeat(64) + "\"}");
 
         var response = handler.handleRequest(event, null);
@@ -136,37 +136,59 @@ class ApiHandlerSecurityTest {
     }
 
     @Test
-    void firmwareUploadsUseVersionAsStableObjectKey() throws Exception {
+    void firmwareUploadsUseCompanyScopedVersionKeys() throws Exception {
         String checksum = "a".repeat(64);
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        GetItemRequest request = (GetItemRequest) arguments[0];
+                        String companyId = request.key().get("companyId").s();
+                        return GetItemResponse.builder().item(Map.of(
+                                "companyId", AttributeValue.builder().s(companyId).build())).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
         S3Presigner presigner = S3Presigner.builder()
                 .region(Region.AP_SOUTH_1)
                 .credentialsProvider(StaticCredentialsProvider.create(
                         AwsBasicCredentials.create("test-access-key", "test-secret-key")))
                 .build();
         try {
-            ApiHandler handler = new ApiHandler(null, null, "devices", "memberships",
+            ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
                     "summaries", "alarms", "companies", "preferences", "pool",
                     null, null, "dashboard-bucket", "device-parameter-commands",
                     null, presigner, "firmware-bucket");
             APIGatewayV2HTTPEvent firstUpload = authorizedRequest(
                     "admin-1", "/v1/admin/firmware/uploads", "POST",
                     Map.of("cognito:groups", "[\"SuperAdmin\"]"),
-                    "{\"version\":\"1.1.1\",\"sizeBytes\":1024,\"sha256\":\""
+                    "{\"companyId\":\"company-a\",\"version\":\"1.1.1\",\"sizeBytes\":1024,\"sha256\":\""
                             + checksum + "\"}");
             APIGatewayV2HTTPEvent replacementUpload = authorizedRequest(
                     "admin-1", "/v1/admin/firmware/uploads", "POST",
                     Map.of("cognito:groups", "[\"SuperAdmin\"]"),
-                    "{\"version\":\"1.1.1\",\"sizeBytes\":2048,\"sha256\":\""
+                    "{\"companyId\":\"company-a\",\"version\":\"1.1.1\",\"sizeBytes\":2048,\"sha256\":\""
                             + "b".repeat(64) + "\"}");
+            APIGatewayV2HTTPEvent otherCompanyUpload = authorizedRequest(
+                    "admin-1", "/v1/admin/firmware/uploads", "POST",
+                    Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                    "{\"companyId\":\"company-b\",\"version\":\"1.1.1\",\"sizeBytes\":1024,\"sha256\":\""
+                            + checksum + "\"}");
 
             JsonNode firstResponse = new ObjectMapper().readTree(
                     handler.handleRequest(firstUpload, null).getBody());
             JsonNode replacementResponse = new ObjectMapper().readTree(
                     handler.handleRequest(replacementUpload, null).getBody());
+            JsonNode otherCompanyResponse = new ObjectMapper().readTree(
+                    handler.handleRequest(otherCompanyUpload, null).getBody());
 
-            assertEquals("firmware/1.1.1.bin", firstResponse.path("firmwareKey").asText());
+            assertEquals("firmware/company-a/1.1.1.bin", firstResponse.path("firmwareKey").asText());
             assertEquals(firstResponse.path("firmwareKey").asText(),
                     replacementResponse.path("firmwareKey").asText());
+            assertEquals("firmware/company-b/1.1.1.bin", otherCompanyResponse.path("firmwareKey").asText());
+            assertEquals("company-a", firstResponse.path("requiredHeaders")
+                    .path("x-amz-meta-company-id").asText());
         } finally {
             presigner.close();
         }
@@ -198,6 +220,16 @@ class ApiHandlerSecurityTest {
     void superAdminCanListOnlyValidSavedFirmwareObjects() throws Exception {
         String checksum = "a".repeat(64);
         AtomicReference<ListObjectsV2Request> listRequest = new AtomicReference<>();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(Map.of(
+                                "companyId", AttributeValue.builder().s("company-a").build())).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
         S3Client s3 = (S3Client) Proxy.newProxyInstance(
                 S3Client.class.getClassLoader(),
                 new Class<?>[] { S3Client.class },
@@ -207,16 +239,20 @@ class ApiHandlerSecurityTest {
                         return ListObjectsV2Response.builder()
                                 .contents(
                                         S3Object.builder()
-                                                .key("firmware/1.2.3.bin")
+                                        .key("firmware/company-a/1.2.3.bin")
                                                 .size(1024L)
                                                 .lastModified(Instant.parse("2026-12-20T10:00:00Z"))
                                                 .build(),
                                         S3Object.builder()
-                                                .key("firmware/../not-a-firmware.bin")
+                                        .key("firmware/company-a/../not-a-firmware.bin")
                                                 .size(512L)
                                                 .build(),
                                         S3Object.builder()
-                                                .key("firmware/2.0.0.bin")
+                                        .key("firmware/company-b/2.0.0.bin")
+                                        .size(2_000_000L)
+                                        .build(),
+                                        S3Object.builder()
+                                        .key("firmware/2.0.0.bin")
                                                 .size(2_000_000L)
                                                 .build())
                                 .isTruncated(false)
@@ -225,9 +261,10 @@ class ApiHandlerSecurityTest {
                     if ("headObject".equals(method.getName())) {
                         HeadObjectRequest request = (HeadObjectRequest) arguments[0];
                         return HeadObjectResponse.builder()
-                                .contentLength(request.key().startsWith("firmware/2.0.0")
+                                .contentLength(request.key().contains("2.0.0")
                                         ? 2_000_000L : 1024L)
                                 .metadata(Map.of(
+                                        "company-id", "company-a",
                                         "firmware-version", request.key().contains("2.0.0") ? "2.0.0" : "1.2.3",
                                         "sha256", request.key().contains("2.0.0")
                                                 ? "b".repeat(64) : checksum))
@@ -235,20 +272,23 @@ class ApiHandlerSecurityTest {
                     }
                     throw new UnsupportedOperationException("Unexpected S3 operation: " + method.getName());
                 });
-        ApiHandler handler = new ApiHandler(null, null, "devices", "memberships",
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
                 "summaries", "alarms", "companies", "preferences", "pool",
                 null, s3, "dashboard-bucket", "device-parameter-commands",
                 null, null, "firmware-bucket");
 
-        var response = handler.handleRequest(authorizedRequest(
+        APIGatewayV2HTTPEvent event = authorizedRequest(
                 "admin-1", "/v1/admin/firmware", "GET",
-                Map.of("cognito:groups", "[\"SuperAdmin\"]"), null), null);
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"), null);
+        event.setQueryStringParameters(Map.of("companyId", "company-a"));
+        var response = handler.handleRequest(event, null);
         JsonNode firmwareResponse = new ObjectMapper().readTree(response.getBody());
 
         assertEquals(200, response.getStatusCode());
         assertEquals("firmware-bucket", listRequest.get().bucket());
-        assertEquals("firmware/", listRequest.get().prefix());
+        assertEquals("firmware/company-a/", listRequest.get().prefix());
         assertEquals(1, firmwareResponse.path("firmware").size());
+        assertEquals("company-a", firmwareResponse.path("firmware").get(0).path("companyId").asText());
         assertEquals("1.2.3", firmwareResponse.path("firmware").get(0).path("version").asText());
         assertEquals(checksum, firmwareResponse.path("firmware").get(0).path("sha256").asText());
         assertEquals(1024, firmwareResponse.path("firmware").get(0).path("sizeBytes").asInt());
@@ -257,16 +297,21 @@ class ApiHandlerSecurityTest {
     @Test
     void superAdminCanScheduleVerifiedFirmwareForRegisteredThing() throws Exception {
         String checksum = "a".repeat(64);
-        String firmwareKey = "firmware/1.2.3.bin";
+        String firmwareKey = "firmware/company-a/1.2.3.bin";
         Map<String, AttributeValue> device = Map.of(
                 "deviceId", AttributeValue.builder().s("meter-1").build(),
+                "companyId", AttributeValue.builder().s("company-a").build(),
                 "state", AttributeValue.builder().s("active").build());
+        Map<String, AttributeValue> company = Map.of(
+                "companyId", AttributeValue.builder().s("company-a").build());
         DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
                 DynamoDbClient.class.getClassLoader(),
                 new Class<?>[] { DynamoDbClient.class },
                 (proxy, method, arguments) -> {
                     if ("getItem".equals(method.getName())) {
-                        return GetItemResponse.builder().item(device).build();
+                        GetItemRequest request = (GetItemRequest) arguments[0];
+                        return GetItemResponse.builder().item(
+                                request.key().containsKey("companyId") ? company : device).build();
                     }
                     throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
                 });
@@ -278,7 +323,10 @@ class ApiHandlerSecurityTest {
                         return HeadObjectResponse.builder()
                                 .contentLength(1024L)
                                 .versionId("v1")
-                                .metadata(Map.of("firmware-version", "1.2.3", "sha256", checksum))
+                                .metadata(Map.of(
+                                        "company-id", "company-a",
+                                        "firmware-version", "1.2.3",
+                                        "sha256", checksum))
                                 .build();
                     }
                     throw new UnsupportedOperationException("Unexpected S3 operation: " + method.getName());
@@ -312,7 +360,7 @@ class ApiHandlerSecurityTest {
             APIGatewayV2HTTPEvent event = authorizedRequest(
                     "admin-1", "/v1/admin/firmware/jobs", "POST",
                     Map.of("cognito:groups", "[\"SuperAdmin\"]"),
-                    "{\"version\":\"1.2.3\",\"firmwareKey\":\"" + firmwareKey
+                    "{\"companyId\":\"company-a\",\"version\":\"1.2.3\",\"firmwareKey\":\"" + firmwareKey
                             + "\",\"sha256\":\"" + checksum + "\",\"deviceIds\":[\"meter-1\"]}");
 
             var response = handler.handleRequest(event, null);
@@ -326,6 +374,70 @@ class ApiHandlerSecurityTest {
             assertTrue(jobDocument.path("firmwareUrl").asText().startsWith("https://"));
             assertTrue(jobDocument.path("firmwareUrl").asText().contains("versionId=v1"));
             assertEquals(1024, jobDocument.path("sizeBytes").asInt());
+        } finally {
+            presigner.close();
+        }
+    }
+
+    @Test
+    void firmwareJobRejectsDevicesFromAnotherCompanyBeforeAccessingFirmware() throws Exception {
+        AtomicBoolean s3Called = new AtomicBoolean();
+        AtomicBoolean iotCalled = new AtomicBoolean();
+        Map<String, AttributeValue> company = Map.of(
+                "companyId", AttributeValue.builder().s("company-a").build());
+        Map<String, AttributeValue> device = Map.of(
+                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                "companyId", AttributeValue.builder().s("company-b").build(),
+                "state", AttributeValue.builder().s("active").build());
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        GetItemRequest request = (GetItemRequest) arguments[0];
+                        return GetItemResponse.builder().item(
+                                request.key().containsKey("companyId") ? company : device).build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        S3Client s3 = (S3Client) Proxy.newProxyInstance(
+                S3Client.class.getClassLoader(),
+                new Class<?>[] { S3Client.class },
+                (proxy, method, arguments) -> {
+                    s3Called.set(true);
+                    throw new AssertionError("Cross-company devices must be rejected before S3 access");
+                });
+        IotClient iot = (IotClient) Proxy.newProxyInstance(
+                IotClient.class.getClassLoader(),
+                new Class<?>[] { IotClient.class },
+                (proxy, method, arguments) -> {
+                    iotCalled.set(true);
+                    throw new AssertionError("Cross-company devices must be rejected before IoT access");
+                });
+        S3Presigner presigner = S3Presigner.builder()
+                .region(Region.AP_SOUTH_1)
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create("test-access-key", "test-secret-key")))
+                .build();
+        try {
+            ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                    "summaries", "alarms", "companies", "preferences", "pool",
+                    null, s3, "dashboard-bucket", "device-parameter-commands",
+                    iot, presigner, "firmware-bucket");
+            APIGatewayV2HTTPEvent event = authorizedRequest(
+                    "admin-1", "/v1/admin/firmware/jobs", "POST",
+                    Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                    "{\"companyId\":\"company-a\",\"version\":\"1.2.3\","
+                            + "\"firmwareKey\":\"firmware/company-a/1.2.3.bin\","
+                            + "\"sha256\":\"" + "a".repeat(64)
+                            + "\",\"deviceIds\":[\"meter-1\"]}");
+
+            var response = handler.handleRequest(event, null);
+
+            assertEquals(400, response.getStatusCode());
+            assertTrue(response.getBody().contains("does not belong to the selected company"));
+            assertFalse(s3Called.get());
+            assertFalse(iotCalled.get());
         } finally {
             presigner.close();
         }

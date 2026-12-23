@@ -312,7 +312,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                     && "admin".equals(segments[2]) && "firmware".equals(segments[3])
                     && "GET".equals(method)) {
                 requireSuperAdmin(claims);
-                return listFirmware();
+                return listFirmware(event);
             }
             if (segments.length == 5 && "v1".equals(segments[1])
                     && "admin".equals(segments[2]) && "firmware".equals(segments[3])) {
@@ -527,27 +527,30 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return json(200, Map.of("logoKey", logoKey));
     }
 
-    private APIGatewayV2HTTPResponse listFirmware() {
+    private APIGatewayV2HTTPResponse listFirmware(APIGatewayV2HTTPEvent event) {
         if (s3 == null || firmwareBucket == null || firmwareBucket.isBlank()) {
             throw new IllegalStateException("Firmware storage is not configured");
         }
+        String companyId = requirePathId(queryParameter(event, "companyId"), "Company ID");
+        requireCompany(companyId);
+        String prefix = firmwarePrefix(companyId);
         List<Map<String, Object>> firmware = new ArrayList<>();
         String continuationToken = null;
         do {
             var page = s3.listObjectsV2(ListObjectsV2Request.builder()
                     .bucket(firmwareBucket)
-                    .prefix("firmware/")
+                    .prefix(prefix)
                     .maxKeys(1000)
                     .continuationToken(continuationToken)
                     .build());
             for (S3Object object : page.contents()) {
                 String key = object.key();
-                if (!key.startsWith("firmware/") || !key.endsWith(".bin")) {
+                if (!key.startsWith(prefix) || !key.endsWith(".bin")) {
                     continue;
                 }
-                String version = key.substring("firmware/".length(), key.length() - ".bin".length());
+                String version = key.substring(prefix.length(), key.length() - ".bin".length());
                 if (!FIRMWARE_VERSION_PATTERN.matcher(version).matches()
-                        || !firmwareKey(version).equals(key)) {
+                        || !firmwareKey(companyId, version).equals(key)) {
                     continue;
                 }
                 try {
@@ -561,11 +564,13 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                     if (firmwareObject.contentLength() == null
                             || firmwareObject.contentLength() < 1
                             || firmwareObject.contentLength() > MAX_FIRMWARE_BYTES
+                            || !companyId.equals(firmwareMetadata.get("company-id"))
                             || !version.equals(firmwareMetadata.get("firmware-version"))
                             || sha256 == null || !SHA256_PATTERN.matcher(sha256).matches()) {
                         continue;
                     }
                     firmware.add(Map.of(
+                            "companyId", companyId,
                             "version", version,
                             "firmwareKey", key,
                             "sha256", sha256.toLowerCase(java.util.Locale.ROOT),
@@ -589,20 +594,25 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
 
     private APIGatewayV2HTTPResponse createFirmwareUploadUrl(APIGatewayV2HTTPEvent event) {
         Map<String, Object> body = requestBody(event);
-        rejectUnknownFields(body, Set.of("version", "sizeBytes", "sha256"));
+        rejectUnknownFields(body, Set.of("companyId", "version", "sizeBytes", "sha256"));
+        String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
         String version = requiredFirmwareVersion(body);
         int sizeBytes = requiredInteger(body, "sizeBytes", 1, MAX_FIRMWARE_BYTES);
         String sha256 = requiredSha256(body);
+        requireCompany(companyId);
         if (s3Presigner == null || firmwareBucket == null || firmwareBucket.isBlank()) {
             throw new IllegalStateException("Firmware storage is not configured");
         }
-        String key = firmwareKey(version);
+        String key = firmwareKey(companyId, version);
 
         PutObjectRequest putObject = PutObjectRequest.builder()
                 .bucket(firmwareBucket)
                 .key(key)
                 .contentType("application/octet-stream")
-                .metadata(Map.of("firmware-version", version, "sha256", sha256))
+                .metadata(Map.of(
+                        "company-id", companyId,
+                        "firmware-version", version,
+                        "sha256", sha256))
                 .build();
         var presigned = s3Presigner.presignPutObject(PutObjectPresignRequest.builder()
                 .signatureDuration(Duration.ofMinutes(15))
@@ -613,6 +623,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 "firmwareKey", key,
                 "requiredHeaders", Map.of(
                         "Content-Type", "application/octet-stream",
+                        "x-amz-meta-company-id", companyId,
                         "x-amz-meta-firmware-version", version,
                         "x-amz-meta-sha256", sha256)));
     }
@@ -623,13 +634,15 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             throw new IllegalStateException("Firmware update services are not configured");
         }
         Map<String, Object> body = requestBody(event);
-        rejectUnknownFields(body, Set.of("version", "firmwareKey", "sha256", "deviceIds"));
+        rejectUnknownFields(body, Set.of("companyId", "version", "firmwareKey", "sha256", "deviceIds"));
+        String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
         String version = requiredFirmwareVersion(body);
         String sha256 = requiredSha256(body);
         String firmwareKey = requiredString(body, "firmwareKey", 200);
-        if (!firmwareKey.equals(firmwareKey(version))) {
+        if (!firmwareKey.equals(firmwareKey(companyId, version))) {
             throw new BadRequestException("'firmwareKey' does not match the requested version");
         }
+        requireCompany(companyId);
         Object rawDeviceIds = body.get("deviceIds");
         if (!(rawDeviceIds instanceof List<?> values) || values.isEmpty()
                 || values.size() > MAX_FIRMWARE_TARGETS) {
@@ -646,17 +659,6 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             throw new BadRequestException("'deviceIds' must not contain duplicates");
         }
 
-        var firmwareObject = getFirmwareObject(firmwareKey);
-        Map<String, String> firmwareMetadata = firmwareObject.metadata() == null
-                ? Map.of() : firmwareObject.metadata();
-        if (firmwareObject.contentLength() == null
-                || firmwareObject.contentLength() < 1
-                || firmwareObject.contentLength() > MAX_FIRMWARE_BYTES
-                || !version.equals(firmwareMetadata.get("firmware-version"))
-                || !sha256.equals(firmwareMetadata.get("sha256"))) {
-            throw new BadRequestException("Uploaded firmware is missing or its metadata does not match");
-        }
-
         List<String> thingArns = new ArrayList<>();
         for (String deviceId : deviceIds) {
             Map<String, AttributeValue> device = dynamo.getItem(GetItemRequest.builder()
@@ -670,6 +672,10 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             if ("inactive".equals(stringValue(device.get("state")))) {
                 throw new BadRequestException("Flowmeter '" + deviceId + "' is inactive");
             }
+            if (!companyId.equals(stringValue(device.get("companyId")))) {
+                throw new BadRequestException(
+                        "Flowmeter '" + deviceId + "' does not belong to the selected company");
+            }
             try {
                 String thingArn = iot.describeThing(DescribeThingRequest.builder()
                         .thingName(deviceId)
@@ -679,6 +685,18 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 throw new BadRequestException(
                         "AWS IoT Thing '" + deviceId + "' must be provisioned before OTA updates");
             }
+        }
+
+        var firmwareObject = getFirmwareObject(firmwareKey);
+        Map<String, String> firmwareMetadata = firmwareObject.metadata() == null
+                ? Map.of() : firmwareObject.metadata();
+        if (firmwareObject.contentLength() == null
+                || firmwareObject.contentLength() < 1
+                || firmwareObject.contentLength() > MAX_FIRMWARE_BYTES
+                || !companyId.equals(firmwareMetadata.get("company-id"))
+                || !version.equals(firmwareMetadata.get("firmware-version"))
+                || !sha256.equals(firmwareMetadata.get("sha256"))) {
+            throw new BadRequestException("Uploaded firmware is missing or its metadata does not match");
         }
 
         GetObjectRequest.Builder firmwareDownload = GetObjectRequest.builder()
@@ -788,8 +806,12 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return sha256;
     }
 
-    private static String firmwareKey(String version) {
-        return "firmware/" + version + ".bin";
+    private static String firmwarePrefix(String companyId) {
+        return "firmware/" + companyId + "/";
+    }
+
+    private static String firmwareKey(String companyId, String version) {
+        return firmwarePrefix(companyId) + version + ".bin";
     }
 
     private void updateCompanyLogoKey(String companyId, String logoKey) {
