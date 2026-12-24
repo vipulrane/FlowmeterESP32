@@ -2,13 +2,13 @@
 #define CONFIG_H
 
 #ifndef FLOWMETER_FIRMWARE_VERSION
-#define FLOWMETER_FIRMWARE_VERSION "1.0.1"
+#define FLOWMETER_FIRMWARE_VERSION "1.0.4"
 #endif
 
 #define FLOWMETER_MAX_FIRMWARE_BYTES 1900000UL
 
 // -----------------------------
-// WiFi Configuration
+// Legacy Wi-Fi seed fallback; prefer per-device values in Secrets.h.
 // -----------------------------
 #define WIFI_SSID ""
 #define WIFI_PASSWORD ""

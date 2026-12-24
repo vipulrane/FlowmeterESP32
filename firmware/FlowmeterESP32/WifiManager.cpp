@@ -10,7 +10,6 @@
 #include "ModbusManager.h"
 #include "AwsMqttManager.h"
 #include "GsmManager.h"
-#include "Secrets.h"
 
 #include <WiFi.h>
 #include <ESPmDNS.h>
@@ -20,10 +19,6 @@
 
 #define AP_SSID "Flowmeter_Setup_AP"
 #define DNS_PORT 53
-
-#ifndef SETUP_AP_PASSWORD
-#define SETUP_AP_PASSWORD ""
-#endif
 
 extern WebServer server;
 
@@ -38,7 +33,6 @@ static String cachedSsids[20];
 static int cachedRssis[20];
 static unsigned long lastReconnectCheck = 0;
 static unsigned long lastInternetProbe = 0;
-static unsigned long lastGsmRecoveryProbe = 0;
 
 /** Performs a blocking 2.4 GHz scan and caches up to 20 SSIDs/RSSIs for portal rendering & fast match. */
 static void scanNetworksCached()
@@ -77,12 +71,12 @@ static bool probeInternetOnce()
 static void startSetupSoftAP()
 {
     if (apStarted) return;
-    const size_t passwordLength = strlen(SETUP_AP_PASSWORD);
+    const size_t passwordLength = deviceConfig.setupApPassword.length();
     if (passwordLength < 8 || passwordLength > 63)
     {
         if (!setupApErrorReported)
         {
-            Serial.println("Setup hotspot disabled: configure a unique 8-63 character SETUP_AP_PASSWORD.");
+            Serial.println("Setup hotspot disabled: no valid per-device password is stored in NVS.");
             setupApErrorReported = true;
         }
         return;
@@ -96,7 +90,7 @@ static void startSetupSoftAP()
     IPAddress netMsk(255, 255, 255, 0);
 
     WiFi.softAPConfig(apIP, apIP, netMsk);
-    if (!WiFi.softAP(AP_SSID, SETUP_AP_PASSWORD))
+    if (!WiFi.softAP(AP_SSID, deviceConfig.setupApPassword.c_str()))
     {
         Serial.println("Setup hotspot failed to start.");
         return;
@@ -114,11 +108,10 @@ static void startSetupSoftAP()
     Serial.println("========================================");
 }
 
-/** Initializes persistent AP+STA mode and attempts to connect to saved Wi-Fi profiles. */
+/** Starts the persistent setup hotspot; saved Wi-Fi is attempted only as cellular fallback. */
 void initWifiManager()
 {
     startSetupSoftAP();
-    connectToWiFi();
 }
 
 /** Returns true only when STA is associated AND upstream WAN internet probe passed. */
@@ -150,7 +143,7 @@ void startCaptivePortal()
     startSetupSoftAP();
     if (!apStarted)
     {
-        Serial.println("Setup hotspot unavailable; configure SETUP_AP_PASSWORD and rebuild firmware.");
+        Serial.println("Setup hotspot unavailable; provision a valid per-device password in NVS.");
         return;
     }
     WiFi.disconnect(false);
@@ -257,12 +250,12 @@ bool connectToWiFi()
 }
 
 /**
- * @brief Runtime Wi-Fi watchdog: checks WAN health every 20s, probes Wi-Fi recovery every 5m
- *        while on GSM failover, and retries saved SSIDs every 45s if no setup client is connected.
+ * @brief Runtime Wi-Fi fallback: checks WAN health and retries saved SSIDs when cellular is down.
  */
 void handleWifiManager()
 {
     processCaptiveDns();
+    if (isGsmConnected()) return;
 
     unsigned long now = millis();
 
@@ -273,8 +266,7 @@ void handleWifiManager()
             return;
         }
 
-        // Verify internet connectivity every 20s when GSM is not holding default route
-        if (!isGsmConnected() && (now - lastInternetProbe >= 20000)) {
+        if (now - lastInternetProbe >= 20000) {
             lastInternetProbe = now;
             if (probeInternetOnce()) {
                 if (!wifiInternetOk) {
@@ -293,25 +285,10 @@ void handleWifiManager()
                 }
             }
         }
-        else if (isGsmConnected() && !wifiInternetOk && (now - lastGsmRecoveryProbe >= 300000)) {
-            // Every 5 minutes, check if WiFi router internet recovered while GSM was active
-            lastGsmRecoveryProbe = now;
-            Serial.println("🔄 Checking if WiFi internet recovered...");
-            stopGsm();
-            delay(200);
-            if (probeInternetOnce()) {
-                Serial.println("🎉 WiFi Internet is back online!");
-                wifiInternetOk = true;
-                internetFailCount = 0;
-            } else {
-                Serial.println("⚠️ WiFi still has no internet. Re-enabling GSM failover...");
-                wifiInternetOk = false;
-            }
-        }
     } else {
         wifiInternetOk = false;
 
-        // Retry saved WiFi networks every 45s, ONLY when no technician phone is actively on Setup AP
+        // Retry saved WiFi networks while cellular is unavailable and no technician is using the AP.
         if (WiFi.softAPgetStationNum() == 0 && (now - lastReconnectCheck >= 45000)) {
             lastReconnectCheck = now;
             Serial.println("🔄 Periodic check for saved WiFi networks...");

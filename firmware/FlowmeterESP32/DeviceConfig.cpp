@@ -1,19 +1,168 @@
 /**
  * @file DeviceConfig.cpp
- * @brief Persistent NVS storage (`dev_cfg` namespace) for device identity, Modbus defaults,
- *        and up to three prioritized Wi-Fi profiles.
+ * @brief Persistent NVS storage for device settings, AWS identity, and prioritized Wi-Fi profiles.
  */
 #include "DeviceConfig.h"
 #include "Config.h"
+#include "Secrets.h"
 #include <Preferences.h>
 #include <ArduinoJson.h>
+
+#ifndef FLOWMETER_SEED_FACTORY_WIFI
+#define FLOWMETER_SEED_FACTORY_WIFI 0
+#endif
+
+#if FLOWMETER_SEED_FACTORY_WIFI
+#ifndef FLOWMETER_FACTORY_WIFI_SSID
+#define FLOWMETER_FACTORY_WIFI_SSID WIFI_SSID
+#endif
+#ifndef FLOWMETER_FACTORY_WIFI_PASSWORD
+#define FLOWMETER_FACTORY_WIFI_PASSWORD WIFI_PASSWORD
+#endif
+#endif
+
+#ifndef FLOWMETER_MIGRATE_COMPILED_IDENTITY
+#define FLOWMETER_MIGRATE_COMPILED_IDENTITY 0
+#endif
+
+#ifndef FLOWMETER_REPLACE_COMPILED_IDENTITY
+#define FLOWMETER_REPLACE_COMPILED_IDENTITY 0
+#endif
+
+#if FLOWMETER_MIGRATE_COMPILED_IDENTITY && FLOWMETER_REPLACE_COMPILED_IDENTITY
+#error "Choose either identity migration or identity replacement, not both."
+#endif
 
 DeviceConfiguration deviceConfig;
 static Preferences prefs;
 
+namespace {
+
+const char *DEVICE_IDENTITY_NAMESPACE = "dev_identity";
+
+bool hasAwsDeviceIdentity() {
+    return deviceConfig.awsThingName.length() > 0
+        && deviceConfig.awsCertificate.length() > 0
+        && deviceConfig.awsPrivateKey.length() > 0;
+}
+
+bool persistAwsDeviceIdentity(
+    const String &thingName,
+    const String &certificate,
+    const String &privateKey,
+    const String &setupApPassword) {
+    if (thingName.length() == 0 || certificate.length() == 0 || privateKey.length() == 0) {
+        return false;
+    }
+
+    Preferences identityPrefs;
+    if (!identityPrefs.begin(DEVICE_IDENTITY_NAMESPACE, false)) {
+        return false;
+    }
+
+    bool stored = identityPrefs.putBool("ready", false) > 0
+        && identityPrefs.putString("thing", thingName) > 0
+        && identityPrefs.putString("cert", certificate) > 0
+        && identityPrefs.putString("privkey", privateKey) > 0
+        && (setupApPassword.length() == 0
+            || identityPrefs.putString("ap_pass", setupApPassword) > 0);
+    if (stored && setupApPassword.length() == 0) {
+        identityPrefs.remove("ap_pass");
+    }
+    if (stored) {
+        stored = identityPrefs.getString("thing", "") == thingName
+            && identityPrefs.getString("cert", "") == certificate
+            && identityPrefs.getString("privkey", "") == privateKey
+            && identityPrefs.getString("ap_pass", "") == setupApPassword
+            && identityPrefs.putBool("ready", true) > 0;
+    }
+    if (!stored) {
+        identityPrefs.remove("ready");
+    }
+    identityPrefs.end();
+    return stored;
+}
+
+void loadAwsDeviceIdentity() {
+    Preferences identityPrefs;
+    if (identityPrefs.begin(DEVICE_IDENTITY_NAMESPACE, true)) {
+        if (identityPrefs.getBool("ready", false)) {
+            deviceConfig.awsThingName = identityPrefs.getString("thing", "");
+            deviceConfig.awsCertificate = identityPrefs.getString("cert", "");
+            deviceConfig.awsPrivateKey = identityPrefs.getString("privkey", "");
+            deviceConfig.setupApPassword = identityPrefs.getString("ap_pass", "");
+        }
+        identityPrefs.end();
+    } else {
+        Serial.println("Could not open persistent AWS IoT identity storage.");
+    }
+
+    if (!hasAwsDeviceIdentity()) {
+        deviceConfig.awsThingName = "";
+        deviceConfig.awsCertificate = "";
+        deviceConfig.awsPrivateKey = "";
+        deviceConfig.setupApPassword = "";
+    }
+
+#if FLOWMETER_REPLACE_COMPILED_IDENTITY
+    const String thingName = THINGNAME;
+    const String certificate = AWS_CERT_CRT;
+    const String privateKey = AWS_CERT_PRIVATE;
+    const String setupApPassword = SETUP_AP_PASSWORD;
+    bool compiledIdentityAlreadyStored = hasAwsDeviceIdentity()
+        && deviceConfig.awsThingName == thingName
+        && deviceConfig.awsCertificate == certificate
+        && deviceConfig.awsPrivateKey == privateKey
+        && deviceConfig.setupApPassword == setupApPassword;
+    if (!compiledIdentityAlreadyStored) {
+        bool replacingExistingIdentity = hasAwsDeviceIdentity();
+        if (persistAwsDeviceIdentity(thingName, certificate, privateKey, setupApPassword)) {
+            deviceConfig.awsThingName = thingName;
+            deviceConfig.awsCertificate = certificate;
+            deviceConfig.awsPrivateKey = privateKey;
+            deviceConfig.setupApPassword = setupApPassword;
+            Serial.println(replacingExistingIdentity
+                    ? "Replaced AWS IoT identity in persistent NVS."
+                    : "Provisioned compiled AWS IoT identity into persistent NVS.");
+        } else {
+            Serial.println("Could not replace AWS IoT identity in NVS.");
+        }
+    } else {
+        Serial.println("Compiled AWS IoT identity already matches persistent NVS.");
+    }
+#elif FLOWMETER_MIGRATE_COMPILED_IDENTITY
+    if (!hasAwsDeviceIdentity()) {
+        const String thingName = THINGNAME;
+        const String certificate = AWS_CERT_CRT;
+        const String privateKey = AWS_CERT_PRIVATE;
+        const String setupApPassword = SETUP_AP_PASSWORD;
+        if (persistAwsDeviceIdentity(thingName, certificate, privateKey, setupApPassword)) {
+            deviceConfig.awsThingName = thingName;
+            deviceConfig.awsCertificate = certificate;
+            deviceConfig.awsPrivateKey = privateKey;
+            deviceConfig.setupApPassword = setupApPassword;
+            Serial.println("Migrated compiled AWS IoT identity into persistent NVS.");
+        } else {
+            Serial.println("Could not migrate compiled AWS IoT identity into NVS.");
+        }
+    }
+#else
+    if (!hasAwsDeviceIdentity()) {
+        Serial.println("AWS IoT identity is not provisioned in NVS.");
+    }
+#endif
+
+    deviceConfig.awsIdentityProvisioned = hasAwsDeviceIdentity();
+    if (deviceConfig.awsIdentityProvisioned) {
+        Serial.printf("  AWS Thing    : %s\n", deviceConfig.awsThingName.c_str());
+    }
+}
+
+}
+
 /**
  * @brief Reads saved Wi-Fi profiles (`w_ssid0..2`) from NVS, migrating legacy single-SSID keys
- *        or seeding slot 0 from Config.h on the very first factory boot.
+ *        or seeding slot 0 from the per-device factory Wi-Fi settings on first boot.
  */
 static void loadWifiProfilesFromPrefs() {
     bool seeded = prefs.getBool("wifi_seeded", false);
@@ -39,16 +188,27 @@ static void loadWifiProfilesFromPrefs() {
         }
     }
 
-    // First-ever factory boot: seed slot 0 from Config.h
-    if (!seeded && String(WIFI_SSID).length() > 0) {
-        deviceConfig.wifiProfiles[0].ssid = WIFI_SSID;
-        deviceConfig.wifiProfiles[0].password = WIFI_PASSWORD;
-        prefs.putString("w_ssid0", WIFI_SSID);
-        prefs.putString("w_pass0", WIFI_PASSWORD);
-        prefs.putString("wifi_ssid", WIFI_SSID);
-        prefs.putString("wifi_pass", WIFI_PASSWORD);
+#if FLOWMETER_SEED_FACTORY_WIFI
+    // Seed on first boot, or replace the profile during an explicit identity replacement.
+    if ((!seeded || FLOWMETER_REPLACE_COMPILED_IDENTITY)
+            && String(FLOWMETER_FACTORY_WIFI_SSID).length() > 0) {
+        if (FLOWMETER_REPLACE_COMPILED_IDENTITY) {
+            for (int i = 1; i < MAX_WIFI_PROFILES; i++) {
+                deviceConfig.wifiProfiles[i].ssid = "";
+                deviceConfig.wifiProfiles[i].password = "";
+                prefs.putString(("w_ssid" + String(i)).c_str(), "");
+                prefs.putString(("w_pass" + String(i)).c_str(), "");
+            }
+        }
+        deviceConfig.wifiProfiles[0].ssid = FLOWMETER_FACTORY_WIFI_SSID;
+        deviceConfig.wifiProfiles[0].password = FLOWMETER_FACTORY_WIFI_PASSWORD;
+        prefs.putString("w_ssid0", FLOWMETER_FACTORY_WIFI_SSID);
+        prefs.putString("w_pass0", FLOWMETER_FACTORY_WIFI_PASSWORD);
+        prefs.putString("wifi_ssid", FLOWMETER_FACTORY_WIFI_SSID);
+        prefs.putString("wifi_pass", FLOWMETER_FACTORY_WIFI_PASSWORD);
         prefs.putBool("wifi_seeded", true);
     }
+#endif
 
     deviceConfig.wifiSsid = deviceConfig.wifiProfiles[0].ssid;
     deviceConfig.wifiPassword = deviceConfig.wifiProfiles[0].password;
@@ -72,6 +232,7 @@ void initDeviceConfig() {
     loadWifiProfilesFromPrefs();
 
     prefs.end();
+    loadAwsDeviceIdentity();
 
     Serial.println();
     Serial.println("=========================================");
@@ -178,7 +339,7 @@ void clearAllWifiProfiles() {
     Serial.println("🗑️ All stored WiFi profiles cleared!");
 }
 
-/** Erases the entire NVS namespace and restores hardcoded factory defaults from Config.h. */
+/** Resets device settings while retaining the separate persistent AWS IoT identity namespace. */
 void resetDeviceConfigToDefaults() {
     prefs.begin("dev_cfg", false);
     prefs.clear();
@@ -199,10 +360,14 @@ void resetDeviceConfigToDefaults() {
         deviceConfig.wifiProfiles[i].ssid = "";
         deviceConfig.wifiProfiles[i].password = "";
     }
-    deviceConfig.wifiProfiles[0].ssid = WIFI_SSID;
-    deviceConfig.wifiProfiles[0].password = WIFI_PASSWORD;
-    deviceConfig.wifiSsid = WIFI_SSID;
-    deviceConfig.wifiPassword = WIFI_PASSWORD;
+    deviceConfig.wifiSsid = "";
+    deviceConfig.wifiPassword = "";
+#if FLOWMETER_SEED_FACTORY_WIFI
+    deviceConfig.wifiProfiles[0].ssid = FLOWMETER_FACTORY_WIFI_SSID;
+    deviceConfig.wifiProfiles[0].password = FLOWMETER_FACTORY_WIFI_PASSWORD;
+    deviceConfig.wifiSsid = FLOWMETER_FACTORY_WIFI_SSID;
+    deviceConfig.wifiPassword = FLOWMETER_FACTORY_WIFI_PASSWORD;
+#endif
 
     prefs.begin("dev_cfg", false);
     prefs.putBool("wifi_seeded", true);

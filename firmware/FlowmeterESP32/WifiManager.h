@@ -2,15 +2,15 @@
  * @file WifiManager.h
  * @brief Persistent AP+STA Wi-Fi manager, multi-profile connector, internet probe, and setup portal.
  *
- * Keeps the `Flowmeter_Setup_AP` configuration hotspot available in AP+STA mode while
- * connecting to up to 3 saved NVS Wi-Fi networks and verifying real upstream internet access.
+ * Keeps the `Flowmeter_Setup_AP` configuration hotspot available in AP+STA mode, and
+ * connects to up to 3 saved NVS Wi-Fi networks as fallback when cellular is unavailable.
  */
 #ifndef WIFI_MANAGER_H
 #define WIFI_MANAGER_H
 
 #include <Arduino.h>
 
-/** Starts persistent AP+STA mode, DNS captive server, and attempts connection to saved profiles. */
+/** Starts the persistent setup AP and captive DNS server. */
 void initWifiManager();
 
 /** Scans nearby networks and tries each saved NVS profile in priority order. */

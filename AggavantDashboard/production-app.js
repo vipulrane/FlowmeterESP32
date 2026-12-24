@@ -2468,7 +2468,7 @@
       adminError ? '<p class="empty-state error-state" role="alert">' +
         escapeHtml(adminError) + "</p>" : "",
       renderFirmwareUpdatePanelsMarkup(),
-      '<p class="production-note">Selected flowmeters are updated one at a time in table order. Device-management actions stay locked while an update sequence is running.</p>',
+      '<p class="production-note">OTA requires each flowmeter to be online over SIM/GPRS or previously provisioned Wi-Fi. Selected flowmeters are updated one at a time; device-management actions stay locked while an update sequence is running.</p>',
       renderFirmwareBatchPrompt()
     ].join("");
     updateFirmwareActionButtons();
@@ -3499,8 +3499,8 @@
       }
     });
     document.addEventListener("keydown", function (event) {
-      if (event.key === "Escape" && parameterDialogDeviceId) {
-        closeParameterDialog();
+      if (event.key === "Escape") {
+        if (parameterDialogDeviceId) closeParameterDialog();
       }
     });
     companySelect.addEventListener("change", async function () {

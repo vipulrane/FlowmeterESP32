@@ -47,7 +47,7 @@ static bool otaExecutionActive = false;
 static String deviceTopic(const char *baseTopic)
 {
 #if AWS_IOT_DEVICE_SCOPED_TOPICS
-    return String(baseTopic) + "/" + THINGNAME;
+    return String(baseTopic) + "/" + deviceConfig.awsThingName;
 #else
     return String(baseTopic);
 #endif
@@ -122,7 +122,7 @@ const uint8_t OTA_MAX_BOOT_ATTEMPTS = 3;
 
 String firmwareJobsPrefix()
 {
-    return String("$aws/things/") + THINGNAME + "/jobs/";
+    return String("$aws/things/") + deviceConfig.awsThingName + "/jobs/";
 }
 
 bool readPendingFirmwareJob(
@@ -588,7 +588,8 @@ void handleFirmwareJobMessage(const char *topic, const char *message)
     String firmwareUrl = jobDocument["firmwareUrl"] | "";
     String checksum = jobDocument["sha256"] | "";
     uint32_t sizeBytes = jobDocument["sizeBytes"] | 0;
-    bool targetThingMismatch = targetThingName.length() > 0 && targetThingName != THINGNAME;
+    bool targetThingMismatch = targetThingName.length() > 0
+        && targetThingName != deviceConfig.awsThingName;
     if (jobId.length() == 0 || targetThingMismatch || version.length() == 0
             || jobDocument.isNull())
     {
@@ -836,6 +837,11 @@ void messageHandler(char* topic, byte* payload, unsigned int length)
 /** Resolves the AWS endpoint, syncs NTP clock if unset, and opens the TLS MQTT session. */
 static bool connectAWS()
 {
+    if (!deviceConfig.awsIdentityProvisioned)
+    {
+        return false;
+    }
+
     if (client.connected())
     {
         return true;
@@ -875,7 +881,7 @@ static bool connectAWS()
     }
 
     // 4. Connect using Thing Name as Client ID
-    if (client.connect(THINGNAME))
+    if (client.connect(deviceConfig.awsThingName.c_str()))
     {
         Serial.println(" âœ… Connected to AWS IoT Core!");
 
@@ -916,10 +922,16 @@ static bool connectAWS()
 /** Loads X.509 credentials onto `WiFiClientSecure`, configures PubSubClient, and connects. */
 void initAwsMqtt()
 {
+    if (!deviceConfig.awsIdentityProvisioned)
+    {
+        Serial.println("AWS IoT is offline until a device identity is provisioned in NVS.");
+        return;
+    }
+
     // Configure secure client with certificates
     net.setCACert(AWS_CERT_CA);
-    net.setCertificate(AWS_CERT_CRT);
-    net.setPrivateKey(AWS_CERT_PRIVATE);
+    net.setCertificate(deviceConfig.awsCertificate.c_str());
+    net.setPrivateKey(deviceConfig.awsPrivateKey.c_str());
     net.setHandshakeTimeout(30); // 30s timeout for 2G cellular TLS 1.2 handshake
 
     // Configure PubSubClient
@@ -955,6 +967,11 @@ void handleAwsMqtt()
         {
             rollbackPendingFirmware(jobId, previousPartitionAddress);
         }
+    }
+
+    if (!deviceConfig.awsIdentityProvisioned)
+    {
+        return;
     }
 
     if (!client.connected())

@@ -39,7 +39,7 @@ FlowmeterESP32_V2/
 │       ├── Config.h                    # Default Wi-Fi seed, Modbus RS-485 pins, SIM800L & IP5306 I2C pins
 │       ├── Registers.h                 # Flowmeter Modbus Protocol V1.3.1 register addresses
 │       ├── FlowmeterData.h             # Shared live telemetry & parameter struct
-│       ├── DeviceConfig.h / .cpp       # Persistent NVS flash storage (device ID, Modbus defaults, 3 Wi-Fi profiles)
+│       ├── DeviceConfig.h / .cpp       # Persistent NVS device settings, AWS identity, and 3 Wi-Fi profiles
 │       ├── ModbusManager.h / .cpp      # RS-485 Modbus RTU FC03 polling & FC16 configuration writes
 │       ├── WifiManager.h / .cpp        # Persistent AP+STA (`Flowmeter_Setup_AP`), captive DNS, WAN TCP probe, portal UI
 │       ├── WebServerInstance.h         # Shared HTTP server extern (`WebServer server(80)`)
@@ -49,7 +49,7 @@ FlowmeterESP32_V2/
 │       ├── GsmManager.h / .cpp         # SIM800L GPRS failover, IP5306 PMIC keep-alive, operator/IMEI/RSSI
 │       ├── AwsMqttManager.h / .cpp     # Mutual-TLS AWS IoT Core client, NTP clock sync, remote commands
 │       ├── SerialCommandManager.h/.cpp # 115200-baud USB Serial & handheld barcode provisioning parser
-│       └── Secrets.h.example           # Template for AWS IoT endpoint, Thing name, topics & X.509 certificates
+│       └── Secrets.h.example           # Shared AWS settings and optional per-device migration credentials
 │
 ├── dashboard/                          # Multi-Tenant Cloud Web App (Vanilla HTML5/CSS/JS)
 │   ├── index.html                      # Multi-tab UI layout & modals
@@ -115,8 +115,8 @@ FlowmeterESP32_V2/
 ## Key Platform Capabilities
 
 1. **Resilient Dual-Network Failover**:
-   * Runs `WIFI_AP_STA`: keeps a password-protected setup hotspot (`Flowmeter_Setup_AP` @ `192.168.4.1`) active when a unique per-device `SETUP_AP_PASSWORD` is configured, while connecting to up to **3 priority Wi-Fi profiles** stored in ESP32 NVS flash.
-   * Performs active TCP reachability checks (`8.8.8.8:53` / `1.1.1.1:53`) so captive or internet-less routers fail over cleanly to **SIM800L 2G GPRS**, and re-probes Wi-Fi every 5 minutes to switch back when broadband returns.
+   * Tries **SIM800L 2G GPRS first at boot**, then uses up to **3 Wi-Fi profiles** stored in ESP32 NVS when cellular is unavailable. The password-protected setup hotspot (`Flowmeter_Setup_AP` @ `192.168.4.1`) remains available when a unique per-device `SETUP_AP_PASSWORD` is configured.
+   * Performs active TCP reachability checks (`8.8.8.8:53` / `1.1.1.1:53`) to avoid treating captive or internet-less Wi-Fi as a working fallback.
 2. **Field & Factory Provisioning**:
    * **Mobile Camera Portal**: Connect to `Flowmeter_Setup_AP` (`http://192.168.4.1`) to configure Wi-Fi, device identity, and Modbus min/max range via smartphone barcode scanning.
    * **Factory USB Bench**: Open [tools/Factory_Configurator.html](tools/Factory_Configurator.html) in Chrome/Edge over Web Serial (115200 baud) with printable labels from [tools/Barcode_Generator.html](tools/Barcode_Generator.html).
@@ -149,19 +149,31 @@ terraform apply
 ```
 Copy the generated `dashboard_config_snippet` from `terraform output -raw dashboard_config_snippet` into `dashboard/app.js`.
 
-### 2. Provision Device Firmware (`Secrets.h`)
+### 2. Provision Device Firmware Identity
 Create the ESP32 credentials header from the template before compiling:
 ```bash
 cp firmware/FlowmeterESP32/Secrets.h.example firmware/FlowmeterESP32/Secrets.h
 ```
-Fill in:
-* `AWS_IOT_ENDPOINT` (from AWS IoT Core Settings / `terraform output`)
-* `THINGNAME` & MQTT topics (`esp32/flowmeter/data`, `esp32/flowmeter/settings`, `esp32/flowmeter/status`)
-* A unique `SETUP_AP_PASSWORD` of 8-63 characters for the field commissioning hotspot. Without it, the hotspot stays disabled.
-* Amazon Root CA 1, device X.509 certificate, and private key PEM strings
+Fill in the shared `AWS_IOT_ENDPOINT`, MQTT topics, and Amazon Root CA 1. For a
+per-device migration/provisioning build, set
+`FLOWMETER_MIGRATE_COMPILED_IDENTITY` to `1` and fill in that device's unique
+`THINGNAME`, 8-63 character `SETUP_AP_PASSWORD`, X.509 certificate, and private
+key. On first boot, the firmware copies these values into a separate persistent
+NVS namespace. For generic release builds, leave both identity flags at `0` and
+omit all per-device identity values; the same `.bin` can then be installed on
+devices that have already been provisioned in NVS. NVS is not encrypted by
+default, so physical flash access can expose stored credentials.
+
+To replace the identity of an already-migrated meter, create the new AWS IoT
+Thing and its policy/certificate first, then use a one-device USB build with
+`FLOWMETER_REPLACE_COMPILED_IDENTITY` set to `1` and the new identity in the
+local `Secrets.h`. This credential-bearing image overwrites that device's NVS
+identity; never distribute it or use it for OTA. After verifying the new Thing
+connects, set the flag back to `0` and return to generic firmware.
 
 ### 3. Flash ESP32 Firmware
 * Open `firmware/FlowmeterESP32/FlowmeterESP32.ino` in Arduino IDE (or compile with `arduino-cli` targeting FQBN `esp32:esp32:esp32`, Board: `ESP32 Dev Module`).
+* Existing devices with credentials embedded in their current app need one per-device migration flash before they can use a generic OTA image.
 * Install CP210x / CH340 USB-UART drivers if the COM port does not appear on Windows.
 * Required external libraries: `ModbusMaster`, `PubSubClient`, and `ArduinoJson` 7.x. `PPP.h` and the standard Wi-Fi/web/network libraries come from the Espressif ESP32 core. (The current firmware source uses `PPP.h`; it does not include `TinyGsmClient`.)
 

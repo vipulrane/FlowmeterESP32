@@ -7,9 +7,9 @@
  *  - Exposes a 115200-baud USB Serial provisioning & barcode command listener.
  *  - Polls an industrial electromagnetic flowmeter over RS-485 Modbus RTU.
  *  - Runs a persistent AP+STA hotspot (`Flowmeter_Setup_AP` @ 192.168.4.1) alongside
- *    priority STA Wi-Fi connection with active WAN reachability probing.
- *  - Automatically fails over to a SIM800L GSM/GPRS cellular modem when Wi-Fi is offline
- *    or lacks upstream internet, and returns to Wi-Fi once recovered.
+ *    saved STA Wi-Fi profiles with active WAN reachability probing.
+ *  - Prefers SIM800L GSM/GPRS cellular at boot and falls back to saved Wi-Fi profiles
+ *    when cellular is unavailable.
  *  - Publishes telemetry readings every 10 seconds and receives per-device configuration updates via AWS IoT Core.
  */
 #include "ModbusManager.h"
@@ -134,7 +134,7 @@ void setup()
     Serial.println("=========================================");
     Serial.println("  AURA FLOWMETER GATEWAY (ESP32)         ");
     Serial.println("  DUAL-MODE: Persistent AP + STA         ");
-    Serial.println("  FAILOVER: WiFi (Internet Check) + GSM  ");
+    Serial.println("  FAILOVER: GSM primary + WiFi backup  ");
     Serial.println("=========================================");
 
     // 1. Initialize persistent configuration & saved WiFi profiles from NVS Flash
@@ -150,17 +150,17 @@ void setup()
     initModbus();
     readConfigRegisters();
 
-    // 4. Always start Persistent Setup Hotspot (192.168.4.1) + try saved WiFi networks
+    // 4. Start the persistent setup hotspot; try saved WiFi only if cellular fails.
     initWifiManager();
 
     // 5. Always start Web Server (Dashboard on LAN IP, Setup Portal on 192.168.4.1 & /wifi)
     startWebServer();
 
-    // 6. If WiFi is unavailable or has no internet, try SIM800L GSM fallback
-    if (!isWifiInternetAvailable())
+    // 6. Prefer cellular. The WiFi profiles in NVS are the fallback when SIM/GPRS is unavailable.
+    if (!startGsm())
     {
-        Serial.println("⚠️ WiFi unavailable or no internet! Trying SIM800L Cellular fallback...");
-        startGsm();
+        Serial.println("⚠️ Cellular unavailable. Trying saved WiFi profiles...");
+        connectToWiFi();
     }
 
     // 7. Connect to AWS IoT Core (over whichever connection has internet)
@@ -213,8 +213,8 @@ void loop()
     handleAwsMqtt();
 
     // ----------------------------------------------------
-    // Smart Network Failover Watchdog (Runs every 10 seconds)
-    // Detects BOTH WiFi disconnect AND "WiFi connected without internet"
+    // Network Failover Watchdog (Runs every 10 seconds)
+    // Keep SIM as primary; attempt it when WiFi is also unavailable.
     // ----------------------------------------------------
     static unsigned long lastNetWatchdog = 0;
     if (millis() - lastNetWatchdog >= 10000)
@@ -232,15 +232,6 @@ void loop()
                 lastGsmAttempt = millis();
                 Serial.println("🚨 WiFi offline or no internet! Checking SIM800L Cellular Failover...");
                 startGsm();
-            }
-        }
-        else
-        {
-            // WiFi is UP AND has confirmed internet!
-            if (isGsmConnected())
-            {
-                Serial.println("🎉 WiFi + Internet healthy! Switching back to WiFi and standing down GSM...");
-                stopGsm();
             }
         }
     }

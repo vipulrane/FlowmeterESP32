@@ -21,6 +21,11 @@ struct WifiProfile {
 /** Runtime and persisted device settings loaded at boot from NVS. */
 struct DeviceConfiguration {
     String deviceId;      ///< Unique device identifier (auto-derived from MAC if unset)
+    String awsThingName;  ///< Persistent AWS IoT identity, retained independently of OTA app images
+    String awsCertificate;
+    String awsPrivateKey;
+    String setupApPassword;
+    bool awsIdentityProvisioned = false;
     String customerId;    ///< Customer/site code used for grouping in cloud telemetry
     String meterModel;    ///< Flowmeter hardware model string
     uint8_t modbusSlaveId;
