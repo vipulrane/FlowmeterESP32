@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1000" viewBox="0 0 1400 1000">
+  <defs>
+    <style>
+      .title { font: bold 30px Arial, sans-serif; fill: #13233a; }
+      .subtitle { font: 18px Arial, sans-serif; fill: #4c5d70; }
+      .box { fill: #f8fbff; stroke: #263d58; stroke-width: 3; rx: 12; }
+      .module { fill: #edf5ff; stroke: #263d58; stroke-width: 3; rx: 12; }
+      .power { fill: #fff5ed; stroke: #b85a20; stroke-width: 3; rx: 12; }
+      .sensor { fill: #effaf3; stroke: #2c7a4b; stroke-width: 3; rx: 12; }
+      .label { font: bold 18px Arial, sans-serif; fill: #13233a; }
+      .small { font: 15px Arial, sans-serif; fill: #263d58; }
+      .tiny { font: 13px Arial, sans-serif; fill: #4c5d70; }
+      .signal { fill: none; stroke: #1b66a5; stroke-width: 5; }
+      .a { fill: none; stroke: #d48b00; stroke-width: 5; }
+      .b { fill: none; stroke: #2f7bb7; stroke-width: 5; }
+      .powerline { fill: none; stroke: #bd2d2d; stroke-width: 5; }
+      .ground { fill: none; stroke: #252525; stroke-width: 5; }
+      .sensorline { fill: none; stroke: #2c7a4b; stroke-width: 5; }
+      .tag { font: bold 13px Arial, sans-serif; fill: #ffffff; }
+    </style>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#263d58"/>
+    </marker>
+  </defs>
+
+  <rect width="1400" height="1000" fill="#ffffff"/>
+  <text x="700" y="48" text-anchor="middle" class="title">ESP32-SIM7670 + RS-485 + Waveshare Modbus RTU Analog Input 8CH</text>
+  <text x="700" y="78" text-anchor="middle" class="subtitle">Example wiring for 4–20 mA sensors — verify board connector labels before energizing</text>
+
+  <rect x="40" y="130" width="330" height="250" class="box"/>
+  <text x="205" y="170" text-anchor="middle" class="label">ESP32-SIM7670 Board</text>
+  <text x="70" y="215" class="small">IO16 / GPIO16 → Converter DI</text>
+  <text x="70" y="245" class="small">IO15 / GPIO15 ← Converter RO</text>
+  <text x="70" y="275" class="small">GND          →  Common ground</text>
+  <text x="70" y="305" class="small">5V           →  Converter VCC</text>
+  <text x="70" y="335" class="small">IO41 / GPIO41 → Converter DE + RE</text>
+  <text x="70" y="345" class="tiny">Actual ESP32-SIM7670 headers</text>
+  <text x="70" y="365" class="tiny">and UART pins must be confirmed.</text>
+
+  <rect x="460" y="130" width="330" height="250" class="module"/>
+  <text x="625" y="170" text-anchor="middle" class="label">RS-485 to TTL Converter</text>
+  <text x="490" y="215" class="small">DI  ← ESP32 IO16 / GPIO16</text>
+  <text x="490" y="245" class="small">RO  → ESP32 IO15 / GPIO15</text>
+  <text x="490" y="275" class="small">GND → ESP32 GND</text>
+  <text x="490" y="305" class="small">VCC → ESP32 5V</text>
+  <text x="490" y="335" class="small">DE/RE → ESP32 IO41/GPIO41</text>
+  <text x="490" y="345" class="tiny">This RS-485 bus polls only Waveshare (ID2).</text>
+  <text x="490" y="365" class="tiny">Do not connect TTL UART directly to A/B.</text>
+
+  <rect x="880" y="130" width="480" height="250" class="module"/>
+  <text x="1120" y="170" text-anchor="middle" class="label">Waveshare Modbus RTU Analog Input 8CH</text>
+  <text x="915" y="215" class="small">7~36V  = DC positive</text>
+  <text x="915" y="245" class="small">GND    = DC negative / common ground</text>
+  <text x="915" y="275" class="small">485 A+ = RS-485 A</text>
+  <text x="915" y="305" class="small">485 B- = RS-485 B</text>
+  <text x="915" y="335" class="small">EARTH  = shield/installation ground</text>
+  <text x="915" y="365" class="tiny">Default slave ID 1, 9600 baud, 8N1</text>
+
+  <line x1="370" y1="210" x2="460" y2="210" class="signal"/>
+  <text x="415" y="198" text-anchor="middle" class="tiny">TX</text>
+  <line x1="460" y1="240" x2="370" y2="240" class="signal"/>
+  <text x="415" y="228" text-anchor="middle" class="tiny">RX</text>
+  <line x1="370" y1="270" x2="460" y2="270" class="ground"/>
+  <text x="415" y="258" text-anchor="middle" class="tiny">GND</text>
+  <line x1="370" y1="300" x2="460" y2="300" class="signal"/>
+  <text x="415" y="288" text-anchor="middle" class="tiny">DE/RE</text>
+
+  <line x1="790" y1="275" x2="880" y2="275" class="a"/>
+  <rect x="815" y="257" width="40" height="22" rx="5" fill="#d48b00"/>
+  <text x="835" y="273" text-anchor="middle" class="tag">A+</text>
+  <line x1="790" y1="305" x2="880" y2="305" class="b"/>
+  <rect x="815" y="287" width="40" height="22" rx="5" fill="#2f7bb7"/>
+  <text x="835" y="303" text-anchor="middle" class="tag">B-</text>
+  <line x1="790" y1="335" x2="880" y2="335" class="ground"/>
+  <text x="835" y="323" text-anchor="middle" class="tiny">GND</text>
+
+  <rect x="40" y="405" width="1320" height="45" fill="#fff9df" stroke="#a47a12" stroke-width="2" rx="8"/>
+  <text x="700" y="434" text-anchor="middle" class="small">Keep old FlowmeterESP32 and flowmeter on their own separate RS-485 bus; do not join its A/B wires to this bus.</text>
+
+  <rect x="40" y="470" width="390" height="220" class="power"/>
+  <text x="235" y="510" text-anchor="middle" class="label">External DC Supply / Sensor Supply</text>
+  <text x="70" y="555" class="small">12 V or 24 V DC Positive</text>
+  <text x="70" y="585" class="small">DC Negative</text>
+  <text x="70" y="625" class="tiny">Fit fuse, polarity protection, and surge suppression.</text>
+  <text x="70" y="650" class="tiny">Do not use ESP32 3.3 V or 5 V as module power.</text>
+
+  <line x1="430" y1="550" x2="880" y2="215" class="powerline"/>
+  <text x="640" y="373" class="tiny" transform="rotate(-47 640 373)">+ DC supply</text>
+  <line x1="430" y1="580" x2="880" y2="245" class="ground"/>
+  <text x="641" y="410" class="tiny" transform="rotate(-47 641 410)">− DC supply / common ground</text>
+
+  <rect x="480" y="470" width="880" height="430" class="box"/>
+  <text x="920" y="510" text-anchor="middle" class="label">Analog Input Channels — 4–20 mA Loop Example</text>
+
+  <g>
+    <rect x="520" y="545" width="220" height="75" class="sensor"/>
+    <text x="630" y="575" text-anchor="middle" class="small">4–20 mA Sensor 1</text>
+    <text x="630" y="600" text-anchor="middle" class="tiny">Loop positive / negative</text>
+
+    <rect x="520" y="635" width="220" height="75" class="sensor"/>
+    <text x="630" y="665" text-anchor="middle" class="small">4–20 mA Sensor 2</text>
+    <text x="630" y="690" text-anchor="middle" class="tiny">Loop positive / negative</text>
+
+    <rect x="520" y="725" width="220" height="75" class="sensor"/>
+    <text x="630" y="755" text-anchor="middle" class="small">Flowmeter 4–20 mA output</text>
+    <text x="630" y="780" text-anchor="middle" class="tiny">Loop positive / negative to AI8</text>
+  </g>
+
+  <g>
+    <line x1="740" y1="570" x2="970" y2="570" class="sensorline"/>
+    <line x1="740" y1="675" x2="970" y2="675" class="sensorline"/>
+    <line x1="740" y1="765" x2="970" y2="765" class="sensorline"/>
+
+    <rect x="970" y="540" width="330" height="60" class="module"/>
+    <text x="1135" y="565" text-anchor="middle" class="small">AI1+  →  sensor positive</text>
+    <text x="1135" y="587" text-anchor="middle" class="small">AI1−  →  loop negative / return</text>
+
+    <rect x="970" y="645" width="330" height="60" class="module"/>
+    <text x="1135" y="670" text-anchor="middle" class="small">AI2+  →  sensor positive</text>
+    <text x="1135" y="692" text-anchor="middle" class="small">AI2−  →  loop negative / return</text>
+
+    <rect x="970" y="735" width="330" height="60" class="module"/>
+    <text x="1135" y="760" text-anchor="middle" class="small">AI8+  →  sensor positive</text>
+    <text x="1135" y="782" text-anchor="middle" class="small">AI8−  →  loop negative / return</text>
+  </g>
+
+  <rect x="40" y="730" width="390" height="170" fill="#fff9df" stroke="#a47a12" stroke-width="3" rx="12"/>
+  <text x="235" y="770" text-anchor="middle" class="label">Before energizing</text>
+  <text x="65" y="810" class="small">1. Confirm A/A+ and B/B− polarity.</text>
+  <text x="65" y="840" class="small">2. Confirm each internal channel jumper.</text>
+  <text x="65" y="870" class="small">3. Set range mode 3 for 4–20 mA.</text>
+  <text x="65" y="890" class="tiny">Power down while changing wiring or jumpers.</text>
+
+  <text x="700" y="945" text-anchor="middle" class="tiny">Orange = RS-485 A / A+, Blue = RS-485 B / B−, Red = DC positive, Black = ground, Green = analog loop. Isolate 220 VAC equipment before wiring.</text>
+</svg>

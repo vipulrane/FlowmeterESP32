@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620" role="img" aria-labelledby="title description">
+  <title id="title">ESP32, Waveshare 8CH module, and flowmeter two-bus wiring</title>
+  <desc id="description">Two separate RS-485 buses connect the ESP32 to the Waveshare analog module and the flowmeter. The flowmeter's 4-20 milliamp output also connects to AI8 on the Waveshare module.</desc>
+  <defs>
+    <marker id="arrow-blue" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M1 1 L11 6 L1 11 Z" fill="#2878c8"/>
+    </marker>
+    <marker id="arrow-green" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M1 1 L11 6 L1 11 Z" fill="#25965d"/>
+    </marker>
+    <style>
+      .box { fill: #fff; stroke: #222; stroke-width: 3; }
+      .main { font: 700 22px Arial, sans-serif; fill: #15243a; text-anchor: middle; }
+      .sub { font: 15px Arial, sans-serif; fill: #34445a; text-anchor: middle; }
+      .bus { fill: none; stroke: #2878c8; stroke-width: 5; marker-end: url(#arrow-blue); }
+      .signal { fill: none; stroke: #25965d; stroke-width: 5; marker-end: url(#arrow-green); }
+      .label { font: 16px Arial, sans-serif; fill: #1d5e9f; text-anchor: middle; }
+      .green-label { font: 16px Arial, sans-serif; fill: #187746; text-anchor: middle; }
+      .note { font: 16px Arial, sans-serif; fill: #243247; }
+      .warning { font: 700 16px Arial, sans-serif; fill: #8d2b24; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="620" fill="#f5f8fc"/>
+  <text x="600" y="42" class="main">Modbus RTU IO 8CH + Flowmeter — Separate RS-485 Buses</text>
+
+  <rect x="45" y="214" width="230" height="150" rx="8" class="box"/>
+  <text x="160" y="275" class="main">ESP32-SIM7670G</text>
+  <text x="160" y="309" class="sub">Current telemetry gateway</text>
+
+  <rect x="365" y="105" width="225" height="105" rx="8" class="box"/>
+  <text x="477" y="148" class="main">RS-485</text>
+  <text x="477" y="177" class="sub">Converter 1</text>
+
+  <rect x="705" y="105" width="390" height="105" rx="8" class="box"/>
+  <text x="900" y="148" class="main">Waveshare Modbus RTU IO 8CH</text>
+  <text x="900" y="177" class="sub">Reads analog input registers; AI8 receives 4-20 mA</text>
+
+  <rect x="365" y="385" width="225" height="105" rx="8" class="box"/>
+  <text x="477" y="428" class="main">RS-485</text>
+  <text x="477" y="457" class="sub">Converter 2 (added)</text>
+
+  <rect x="705" y="385" width="390" height="105" rx="8" class="box"/>
+  <text x="900" y="428" class="main">Flowmeter</text>
+  <text x="900" y="457" class="sub">Modbus registers + 4-20 mA output</text>
+
+  <path d="M275 250 H315 V157 H365" class="bus"/>
+  <path d="M590 157 H705" class="bus"/>
+  <text x="478" y="91" class="label">RS-485 bus 1 — Waveshare module</text>
+  <text x="648" y="143" class="label">A/B</text>
+  <text x="292" y="236" class="label">UART A</text>
+
+  <path d="M275 327 H315 V437 H365" class="bus"/>
+  <path d="M590 437 H705" class="bus"/>
+  <text x="478" y="371" class="label">RS-485 bus 2 — flowmeter</text>
+  <text x="648" y="423" class="label">A/B</text>
+  <text x="292" y="350" class="label">UART B</text>
+
+  <path d="M900 385 V210" class="signal"/>
+  <text x="1000" y="294" class="green-label">4-20 mA output</text>
+  <text x="1000" y="316" class="green-label">to AI8 input</text>
+
+  <rect x="45" y="530" width="1050" height="65" rx="6" fill="#fff3f1" stroke="#d99a91"/>
+  <text x="65" y="557" class="warning">Important:</text>
+  <text x="155" y="557" class="note">Use a separate ESP32 UART and direction-control pin for each RS-485 converter.</text>
+  <text x="65" y="581" class="note">Disconnect the old FlowmeterESP32 master from the meter A/B bus while the new ESP32 reads it.</text>
+  <text x="65" y="610" class="warning">Isolate power before wiring. The flowmeter enclosure is marked 220 VAC; use a qualified technician.</text>
+</svg>

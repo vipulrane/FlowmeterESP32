@@ -1893,6 +1893,89 @@ class ApiHandlerSecurityTest {
     }
 
     @Test
+    void organizationBatchPreferencesAreSavedAndPreservedForOlderClients() {
+        AtomicReference<Map<String, AttributeValue>> storedPreferences =
+                new AtomicReference<>(Map.of());
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        GetItemRequest request = (GetItemRequest) arguments[0];
+                        return GetItemResponse.builder().item("companies".equals(request.tableName())
+                                ? Map.of("companyId", AttributeValue.builder().s("company-1").build())
+                                : storedPreferences.get()).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        storedPreferences.set(((PutItemRequest) arguments[0]).item());
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+
+        var saved = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/admin/companies/company-1/preferences", "PUT",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"timezone\":\"Asia/Kolkata\",\"dateLocale\":\"en-IN\","
+                        + "\"batchStartTime\":\"06:30\",\"batchCount\":3}"), null);
+
+        assertEquals(200, saved.getStatusCode());
+        assertTrue(saved.getBody().contains("\"batchStartTime\":\"06:30\""));
+        assertTrue(saved.getBody().contains("\"batchCount\":3"));
+        assertEquals("06:30", storedPreferences.get().get("batchStartTime").s());
+        assertEquals("3", storedPreferences.get().get("batchCount").n());
+
+        var olderClientSave = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/admin/companies/company-1/preferences", "PUT",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"timezone\":\"Asia/Kolkata\",\"dateLocale\":\"en-US\"}"), null);
+
+        assertEquals(200, olderClientSave.getStatusCode());
+        assertTrue(olderClientSave.getBody().contains("\"batchStartTime\":\"06:30\""));
+        assertTrue(olderClientSave.getBody().contains("\"batchCount\":3"));
+    }
+
+    @Test
+    void invalidOrganizationBatchPreferencesAreRejected() {
+        AtomicBoolean preferenceWritten = new AtomicBoolean();
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        GetItemRequest request = (GetItemRequest) arguments[0];
+                        return GetItemResponse.builder().item("companies".equals(request.tableName())
+                                ? Map.of("companyId", AttributeValue.builder().s("company-1").build())
+                                : Map.of()).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        preferenceWritten.set(true);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+
+        var invalidCount = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/admin/companies/company-1/preferences", "PUT",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"timezone\":\"Asia/Kolkata\",\"dateLocale\":\"en-IN\","
+                        + "\"batchStartTime\":\"06:30\",\"batchCount\":5}"), null);
+        var invalidTime = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/admin/companies/company-1/preferences", "PUT",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"timezone\":\"Asia/Kolkata\",\"dateLocale\":\"en-IN\","
+                        + "\"batchStartTime\":\"24:00\",\"batchCount\":2}"), null);
+
+        assertEquals(400, invalidCount.getStatusCode());
+        assertEquals(400, invalidTime.getStatusCode());
+        assertFalse(preferenceWritten.get());
+    }
+
+    @Test
     void organizationPreferencesAreNotReadableAcrossCompanyBoundaries() {
         AtomicBoolean preferencesQueried = new AtomicBoolean();
         DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(

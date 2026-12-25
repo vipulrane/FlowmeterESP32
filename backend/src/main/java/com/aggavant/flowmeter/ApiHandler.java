@@ -1437,13 +1437,17 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 ? "Asia/Kolkata" : stringValue(item.getOrDefault("timezone", stringAttribute("Asia/Kolkata"))));
         preferences.put("dateLocale", item == null || item.isEmpty()
                 ? "en-IN" : stringValue(item.getOrDefault("dateLocale", stringAttribute("en-IN"))));
+        preferences.put("batchStartTime", item == null || item.isEmpty()
+                ? "00:00" : stringValue(item.getOrDefault("batchStartTime", stringAttribute("00:00"))));
+        preferences.put("batchCount", item == null || item.isEmpty()
+                ? 1 : Integer.parseInt(item.getOrDefault("batchCount", numberAttribute(1)).n()));
         return json(200, Map.of("preferences", preferences));
     }
 
     private APIGatewayV2HTTPResponse savePreferences(APIGatewayV2HTTPEvent event, String companyId) {
         requireCompany(companyId);
         Map<String, Object> body = requestBody(event);
-        rejectUnknownFields(body, Set.of("timezone", "dateLocale"));
+        rejectUnknownFields(body, Set.of("timezone", "dateLocale", "batchStartTime", "batchCount"));
         String timezone = requiredString(body, "timezone", 64);
         try {
             ZoneId.of(timezone);
@@ -1454,14 +1458,33 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         if (!Set.of("en-IN", "en-US").contains(dateLocale)) {
             throw new BadRequestException("'dateLocale' must be en-IN or en-US");
         }
+        Map<String, AttributeValue> current = dynamo.getItem(GetItemRequest.builder()
+                .tableName(preferencesTable)
+                .key(Map.of("companyId", stringAttribute(companyId)))
+                .consistentRead(true)
+                .build()).item();
+        String batchStartTime = body.containsKey("batchStartTime")
+                ? requiredString(body, "batchStartTime", 5)
+                : current == null || current.isEmpty() ? "00:00"
+                        : stringValue(current.getOrDefault("batchStartTime", stringAttribute("00:00")));
+        if (!batchStartTime.matches("(?:[01]\\d|2[0-3]):[0-5]\\d")) {
+            throw new BadRequestException("'batchStartTime' must be a 24-hour time in HH:mm format");
+        }
+        int batchCount = body.containsKey("batchCount")
+                ? requiredInteger(body, "batchCount", 1, 4)
+                : current == null || current.isEmpty() ? 1
+                        : Integer.parseInt(current.getOrDefault("batchCount", numberAttribute(1)).n());
         Map<String, AttributeValue> item = Map.of(
                 "companyId", stringAttribute(companyId),
                 "timezone", stringAttribute(timezone),
                 "dateLocale", stringAttribute(dateLocale),
+                "batchStartTime", stringAttribute(batchStartTime),
+                "batchCount", numberAttribute(batchCount),
                 "updatedAt", numberAttribute(System.currentTimeMillis()));
         dynamo.putItem(PutItemRequest.builder().tableName(preferencesTable).item(item).build());
         return json(200, Map.of("preferences", Map.of(
-                "companyId", companyId, "timezone", timezone, "dateLocale", dateLocale)));
+                "companyId", companyId, "timezone", timezone, "dateLocale", dateLocale,
+                "batchStartTime", batchStartTime, "batchCount", batchCount)));
     }
 
     private List<Map<String, AttributeValue>> queryCompanyItems(

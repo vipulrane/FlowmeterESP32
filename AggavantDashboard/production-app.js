@@ -20,6 +20,13 @@
   var selectedTrendDeviceId = "";
   var parameterDialogDeviceId = "";
   var lastRefreshAt = 0;
+  var tvDisplayStorageKey = "aggavant_flowmeters_tv_display";
+  var tvDisplay = new URLSearchParams(window.location.search).get("display") === "tv" ||
+    sessionStorage.getItem(tvDisplayStorageKey) === "true";
+  if (tvDisplay) {
+    document.body.classList.add("tv-display");
+    sessionStorage.setItem(tvDisplayStorageKey, "true");
+  }
   var activePage = "dashboard";
   var selectedHistoryDeviceId = "";
   var historyRangeHours = 24;
@@ -97,7 +104,12 @@
   var adminError = "";
   var adminLoading = false;
   var editingDeviceId = "";
-  var organizationPreferences = { timezone: "Asia/Kolkata", dateLocale: "en-IN" };
+  var organizationPreferences = {
+    timezone: "Asia/Kolkata",
+    dateLocale: "en-IN",
+    batchStartTime: "00:00",
+    batchCount: 1
+  };
   var settingsLoading = false;
   var settingsError = "";
   var settingsNotice = "";
@@ -111,7 +123,8 @@
     loading: false,
     error: "",
     updatedAt: 0,
-    requestId: 0
+    requestId: 0,
+    batchesByDevice: new Map()
   };
   var verifierKey = "aggavant_pkce_verifier";
   var stateKey = "aggavant_oauth_state";
@@ -574,6 +587,33 @@
     }
   }
 
+  function selectedCompanyStorageKey() {
+    var claims = tokenClaims(idToken || accessToken);
+    return claims.sub ? "aggavant_selected_company_" + claims.sub : "";
+  }
+
+  function savedSelectedCompanyId() {
+    var key = selectedCompanyStorageKey();
+    if (!key) return "";
+    try {
+      return window.localStorage.getItem(key) || "";
+    } catch (error) {
+      console.warn("Could not restore the selected organization:", error.name || "UnknownError");
+      return "";
+    }
+  }
+
+  function saveSelectedCompanyId(companyId) {
+    var key = selectedCompanyStorageKey();
+    if (!key) return;
+    try {
+      if (companyId) window.localStorage.setItem(key, companyId);
+      else window.localStorage.removeItem(key);
+    } catch (error) {
+      console.warn("Could not save the selected organization:", error.name || "UnknownError");
+    }
+  }
+
   function tokenGroups(token) {
     var groups = tokenClaims(token)["cognito:groups"];
     if (Array.isArray(groups)) return groups;
@@ -724,30 +764,134 @@
     return values;
   }
 
-  function currentDayRange() {
+  function localDateTimeEpoch(year, month, day, hour, minute) {
+    var target = Date.UTC(year, month - 1, day, hour, minute);
+    var epoch = target;
+    for (var attempt = 0; attempt < 3; attempt += 1) {
+      var parts = timezoneParts(epoch);
+      var representedAsUtc = Date.UTC(
+        Number(parts.year), Number(parts.month) - 1, Number(parts.day),
+        Number(parts.hour), Number(parts.minute), Number(parts.second));
+      epoch += target - representedAsUtc;
+    }
+    return epoch;
+  }
+
+  function shiftedDate(year, month, day, amount) {
+    var date = new Date(Date.UTC(year, month - 1, day + amount));
+    return {
+      year: date.getUTCFullYear(),
+      month: date.getUTCMonth() + 1,
+      day: date.getUTCDate()
+    };
+  }
+
+  function formatBatchTime(epochMillis) {
+    return new Intl.DateTimeFormat(dateLocale, {
+      timeZone: timezone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23"
+    }).format(new Date(epochMillis));
+  }
+
+  function formatBatchDate(epochMillis) {
+    return new Intl.DateTimeFormat(dateLocale, {
+      timeZone: timezone,
+      day: "2-digit",
+      month: "short"
+    }).format(new Date(epochMillis));
+  }
+
+  function operatingDateKey(date) {
+    return [
+      date.year,
+      String(date.month).padStart(2, "0"),
+      String(date.day).padStart(2, "0")
+    ].join("-");
+  }
+
+  function batchWindowsForDate(operatingDate, startParts, count, now) {
+    var nextDate = shiftedDate(operatingDate.year, operatingDate.month, operatingDate.day, 1);
+    var from = localDateTimeEpoch(
+      operatingDate.year, operatingDate.month, operatingDate.day, startParts[0], startParts[1]);
+    var to = localDateTimeEpoch(
+      nextDate.year, nextDate.month, nextDate.day, startParts[0], startParts[1]);
+    var duration = (to - from) / count;
+    var dateKey = operatingDateKey(operatingDate);
+    var batches = [];
+    for (var index = 0; index < count; index += 1) {
+      var batchStart = from + Math.round(duration * index);
+      var batchEnd = from + Math.round(duration * (index + 1));
+      batches.push({
+        index: index,
+        start: batchStart,
+        end: batchEnd,
+        status: now < batchStart ? "upcoming" : now < batchEnd ? "active" : "complete",
+        label: "Batch " + (index + 1),
+        operatingDateKey: dateKey
+      });
+    }
+    return batches;
+  }
+
+  function currentBatchSchedule() {
     var now = Date.now();
     var parts = timezoneParts(now);
     var year = Number(parts.year);
     var month = Number(parts.month);
     var day = Number(parts.day);
-    var dateKey = parts.year + "-" + parts.month + "-" + parts.day;
-    var start = Date.UTC(year, month - 1, day);
+    var startTime = /^\d{2}:\d{2}$/.test(organizationPreferences.batchStartTime || "")
+      ? organizationPreferences.batchStartTime : "00:00";
+    var startParts = startTime.split(":").map(Number);
+    var startMinutes = startParts[0] * 60 + startParts[1];
+    var localMinutes = Number(parts.hour) * 60 + Number(parts.minute);
+    var operatingDate = shiftedDate(year, month, day, localMinutes < startMinutes ? -1 : 0);
+    var count = Number(organizationPreferences.batchCount);
+    if (!Number.isInteger(count) || count < 1 || count > 4) count = 1;
+    var batches = batchWindowsForDate(operatingDate, startParts, count, now);
+    var activeBatch = batches.find(function (batch) { return batch.status === "active"; });
+    return {
+      key: [timezone, operatingDateKey(operatingDate), startTime, count,
+        activeBatch ? activeBatch.index : -1].join("|"),
+      operatingDate: operatingDate,
+      startParts: startParts,
+      count: count,
+      batches: batches
+    };
+  }
 
-    for (var attempt = 0; attempt < 2; attempt += 1) {
-      var atStart = timezoneParts(start);
-      var representedAsUtc = Date.UTC(
-        Number(atStart.year), Number(atStart.month) - 1, Number(atStart.day),
-        Number(atStart.hour), Number(atStart.minute), Number(atStart.second));
-      start += Date.UTC(year, month - 1, day) - representedAsUtc;
+  function currentAndRecentBatchWindows(schedule, now) {
+    var active = schedule.batches.find(function (batch) { return batch.status === "active"; });
+    var completed = schedule.batches.filter(function (batch) {
+      return batch.status === "complete";
+    }).sort(function (left, right) {
+      return right.end - left.end;
+    }).map(function (batch) {
+      return Object.assign({}, batch, { isCurrentOperatingDay: true });
+    });
+    var priorDate = schedule.operatingDate;
+    var attempts = 0;
+    while (completed.length < 3 && attempts < 3) {
+      priorDate = shiftedDate(priorDate.year, priorDate.month, priorDate.day, -1);
+      batchWindowsForDate(priorDate, schedule.startParts, schedule.count, now)
+        .filter(function (batch) { return batch.status === "complete"; })
+        .sort(function (left, right) { return right.end - left.end; })
+        .forEach(function (batch) {
+          if (completed.length < 3) {
+            completed.push(Object.assign({}, batch, { isCurrentOperatingDay: false }));
+          }
+        });
+      attempts += 1;
     }
-
-    return { key: dateKey, from: start, to: now };
+    return (active ? [Object.assign({}, active, { isCurrentOperatingDay: true })] : [])
+      .concat(completed.slice(0, 3));
   }
 
   function refreshTodayFlow(list) {
-    var range = currentDayRange();
+    var schedule = currentBatchSchedule();
     var companyId = companySelect.value;
-    var dayKey = timezone + "|" + range.key;
+    var dayKey = schedule.key;
     var contextChanged = todayFlowState.companyId !== companyId ||
       todayFlowState.dateKey !== dayKey;
     if (contextChanged) {
@@ -757,10 +901,11 @@
       todayFlowState.total = null;
       todayFlowState.unit = "";
       todayFlowState.error = "";
+      todayFlowState.batchesByDevice = new Map();
     }
     var alreadyLoaded = todayFlowState.companyId === companyId &&
       todayFlowState.dateKey === dayKey && todayFlowState.updatedAt &&
-      Date.now() - todayFlowState.updatedAt < 60 * 60 * 1000;
+      Date.now() - todayFlowState.updatedAt < 60 * 1000;
     if (todayFlowState.loading || alreadyLoaded || !companyId || list.length === 0) return;
 
     var requestId = ++todayFlowState.requestId;
@@ -770,79 +915,139 @@
     todayFlowState.unit = "";
     todayFlowState.loading = true;
     todayFlowState.error = "";
+    todayFlowState.batchesByDevice = new Map();
+    var reportBatches = currentAndRecentBatchWindows(schedule, Date.now());
 
-    Promise.all(list.map(function (device) {
+    Promise.all(list.map(async function (device) {
       var id = String(device.deviceId || "");
-      return id
-        ? fetchHistoryRecords(id, "telemetry", range.from, range.to)
-        : Promise.resolve({ items: [], summary: null });
-    })).then(function (results) {
+      if (!id) return { id: id, batches: [] };
+      var batches = await Promise.all(reportBatches.map(async function (batch) {
+        var to = Math.max(batch.start, Math.min(batch.end - 1, Date.now()));
+        var result = await fetchHistoryRecords(id, "telemetry", batch.start, to);
+        return {
+          schedule: batch,
+          isCurrentOperatingDay: batch.isCurrentOperatingDay,
+          result: result
+        };
+      }));
+      return { id: id, batches: batches };
+    })).then(function (deviceResults) {
       if (requestId !== todayFlowState.requestId || companyId !== companySelect.value) return;
 
-      var items = [].concat.apply([], results.map(function (result) {
-        return result.items;
-      }));
-      var validItems = items.filter(function (item) {
-        return Number(item.timestamp) >= range.from && Number(item.timestamp) <= range.to;
-      });
-      var units = Array.from(new Set(validItems.map(function (item) {
-        return volumeUnit(item.volumeUnit);
-      })));
-      var deltasAreComplete = validItems.length > 0;
-      var recordedVolume = 0;
-      results.forEach(function (result) {
-        var deviceItems = result.items.filter(function (item) {
-          return Number(item.timestamp) >= range.from && Number(item.timestamp) <= range.to;
-        });
-        if (deviceItems.length === 0) return;
+      var companyUnits = new Set();
+      var companyVolume = 0;
+      var companyComplete = true;
+      var hasCompanyVolume = false;
+      var batchesByDevice = new Map();
 
-        if (result.summary) {
-          if (result.summary.volumeComplete !== true ||
-              !Number.isFinite(Number(result.summary.recordedVolume))) {
-            deltasAreComplete = false;
-            return;
+      deviceResults.forEach(function (deviceResult) {
+        var hasVolumeSource = false;
+        var meterUnits = new Set();
+        var meterTodayUnits = new Set();
+        var meterTodayComplete = true;
+        var meterTodayVolume = 0;
+        var meterBatches = [];
+
+        deviceResult.batches.forEach(function (entry) {
+          var batch = entry.schedule;
+          var result = entry.result;
+          var volumeItems = result ? result.items.filter(function (item) {
+            return Number.isFinite(Number(item.totalizer));
+          }) : [];
+          var batchUnits = new Set(volumeItems.map(function (item) {
+            return volumeUnit(item.volumeUnit);
+          }));
+          var batchTimestamps = volumeItems.map(function (item) {
+            return Number(item.timestamp);
+          }).filter(function (timestamp) {
+            return Number.isFinite(timestamp) && timestamp > 0;
+          });
+          var reportTimestamp = batchTimestamps.length > 0
+            ? Math.max.apply(null, batchTimestamps) : batch.start;
+          if (volumeItems.length > 0) {
+            hasVolumeSource = true;
+            batchUnits.forEach(function (unit) { meterUnits.add(unit); });
+            if (entry.isCurrentOperatingDay) {
+              batchUnits.forEach(function (unit) { meterTodayUnits.add(unit); });
+            }
           }
-          recordedVolume += Number(result.summary.recordedVolume);
-          return;
-        }
 
-        var deviceDeltasAreComplete = deviceItems.every(function (item) {
-          return item.dataQuality !== "legacy_single_sample" &&
-            item.totalizerDelta != null && item.totalizerDelta !== "" &&
-            Number.isFinite(Number(item.totalizerDelta)) &&
-            Number(item.totalizerDelta) >= 0;
+          var status = batch.status;
+          var volume = null;
+          var unit = batchUnits.size === 1 ? Array.from(batchUnits)[0] : "";
+          if (volumeItems.length > 0 && result.summary &&
+              result.summary.volumeComplete === true &&
+              Number.isFinite(Number(result.summary.recordedVolume)) &&
+              batchUnits.size === 1 && unit !== "Unknown volume unit") {
+            volume = Number(result.summary.recordedVolume);
+          } else if (volumeItems.length > 0) {
+            status = "incomplete";
+          } else if (status !== "upcoming" && result && result.items.length > 0) {
+            status = "unavailable";
+          } else if (status !== "upcoming") {
+            status = "no-reading";
+          }
+          if (entry.isCurrentOperatingDay) {
+            if (volume == null) {
+              meterTodayComplete = false;
+            } else {
+              meterTodayVolume += volume;
+            }
+          }
+          meterBatches.push({
+            label: batch.label,
+            start: batch.start,
+            end: batch.end,
+            isCurrentOperatingDay: entry.isCurrentOperatingDay,
+            reportTimestamp: reportTimestamp,
+            scheduleStatus: batch.status,
+            status: status,
+            volume: volume,
+            unit: unit
+          });
         });
-        if (!deviceDeltasAreComplete) {
-          deltasAreComplete = false;
-          return;
+
+        if (hasVolumeSource) {
+          hasCompanyVolume = true;
+          var unitsForToday = meterTodayUnits.size > 0 ? meterTodayUnits : meterUnits;
+          unitsForToday.forEach(function (unit) { companyUnits.add(unit); });
+          if (meterTodayComplete && meterTodayUnits.size === 1 &&
+              !meterTodayUnits.has("Unknown volume unit")) {
+            companyVolume += meterTodayVolume;
+          } else {
+            companyComplete = false;
+          }
         }
-        recordedVolume += deviceItems.reduce(function (sum, item) {
-          return sum + Number(item.totalizerDelta);
-        }, 0);
+        batchesByDevice.set(deviceResult.id, {
+          hasVolumeSource: hasVolumeSource,
+          batches: meterBatches
+        });
       });
 
-      if (deltasAreComplete && units.length === 1) {
-        if (units[0] !== "Unknown volume unit") {
-          todayFlowState.total = recordedVolume;
-          todayFlowState.unit = units[0];
-        } else {
-          todayFlowState.error = "A volume unit is not recognized.";
-        }
+      todayFlowState.batchesByDevice = batchesByDevice;
+      if (hasCompanyVolume && companyComplete && companyUnits.size === 1 &&
+          !companyUnits.has("Unknown volume unit")) {
+        todayFlowState.total = companyVolume;
+        todayFlowState.unit = Array.from(companyUnits)[0];
+      } else if (!hasCompanyVolume) {
+        todayFlowState.error = "No flowmeter totalizer readings are available in this operating day.";
+      } else if (companyUnits.size > 1) {
+        todayFlowState.error = "Flowmeters use different volume units.";
       } else {
-        todayFlowState.error = units.length > 1
-          ? "Flowmeters use different volume units."
-          : "Complete volume readings are not available today.";
+        todayFlowState.error = "Complete volume readings are not available for every batch.";
       }
       todayFlowState.loading = false;
       todayFlowState.updatedAt = Date.now();
       if (activePage === "dashboard") renderDashboard();
+      else if (activePage === "flowmeters") renderFlowmetersPage();
     }).catch(function (error) {
       if (requestId !== todayFlowState.requestId || companyId !== companySelect.value) return;
-      console.error("Today's recorded volume could not be loaded:", error);
+      console.error("Today's batch volumes could not be loaded:", error);
       todayFlowState.loading = false;
-      todayFlowState.error = "Today's recorded volume is unavailable.";
+      todayFlowState.error = "Today's batch volumes are unavailable.";
       todayFlowState.updatedAt = Date.now();
       if (activePage === "dashboard") renderDashboard();
+      else if (activePage === "flowmeters") renderFlowmetersPage();
     });
   }
 
@@ -1159,9 +1364,9 @@
       return readingIsFresh(latestByDevice.get(String(device.deviceId || "")));
     });
     var offlineCount = list.length - reporting.length;
-    var range = currentDayRange();
+    var schedule = currentBatchSchedule();
     var hasTodayFlow = todayFlowState.companyId === companySelect.value &&
-      todayFlowState.dateKey === timezone + "|" + range.key &&
+      todayFlowState.dateKey === schedule.key &&
       Number.isFinite(todayFlowState.total);
     var latestReporting = reporting.map(function (device) {
       return { device: device, reading: latestByDevice.get(String(device.deviceId || "")) };
@@ -1171,7 +1376,7 @@
       return Number(right.reading.timestamp) - Number(left.reading.timestamp);
     })[0];
     var todayDetail = hasTodayFlow
-      ? "Recorded telemetry · hourly update; may be incomplete"
+      ? "Recorded batches · refreshed every minute"
       : todayFlowState.loading ? "Loading recorded volume…" :
         todayFlowState.error || "Volume data unavailable";
 
@@ -1417,8 +1622,51 @@
     var online = readingIsFresh(reading);
     var status = online ? "Online" : "Offline";
     var statusClass = online ? "online" : "offline";
-    var flow = reading ? formatNumber(displayFlowRate(reading), 2) : "—";
+    var currentFlowRate = reading ? displayFlowRate(reading) : NaN;
+    var currentUa = reading && reading.ai8CurrentUa != null
+      ? Number(reading.ai8CurrentUa) : NaN;
+    var hasFlowRate = Number.isFinite(currentFlowRate);
+    var hasCurrentUa = Number.isFinite(currentUa);
+    var primaryValue = hasFlowRate
+      ? formatNumber(currentFlowRate, 2)
+      : hasCurrentUa ? formatNumber(currentUa, 0) : "—";
+    var primaryUnit = hasFlowRate
+      ? flowUnit(device, reading) : hasCurrentUa ? "µA" : "";
+    var primaryLabel = hasFlowRate ? "Flow rate" : "AI8 current";
+    var miniChart = !online || hasFlowRate ? deviceMiniChart(online) : "";
     var totalizer = reading ? formatNumber(reading.totalizer, 3) : "—";
+    var expiryNotice = simExpiryNoticeMarkup(device);
+    var batchData = todayFlowState.batchesByDevice.get(id);
+    var batchBreakdown = batchData && batchData.hasVolumeSource
+      ? '<section class="device-batches" aria-label="Batch reports">' +
+        '<div class="device-batch-list" role="list">' +
+        batchData.batches.map(function (batch) {
+          var dataStatusLabel = batch.status === "active" ? "In progress" :
+            batch.status === "complete" ? "Complete" :
+              batch.status === "upcoming" ? "Upcoming" :
+                batch.status === "incomplete" ? "Incomplete" :
+                  batch.status === "unavailable" ? "Unavailable" : "No readings";
+          var statusLabel = batch.scheduleStatus === "active" ? "In progress" : dataStatusLabel;
+          var detailLabel = batch.scheduleStatus === "active" && dataStatusLabel !== "In progress"
+            ? dataStatusLabel + " · in progress" : dataStatusLabel;
+          var className = batch.scheduleStatus === "active" ? "active" : batch.status;
+          var hasVolume = Number.isFinite(batch.volume);
+          var volume = hasVolume
+            ? formatNumber(batch.volume, 3) + (batch.unit ? " " + batch.unit : "")
+            : "—";
+          var accessibleDescription = batch.label + ", " +
+            formatBatchTime(batch.start) + " to " + formatBatchTime(batch.end) +
+            ", " + formatBatchDate(batch.reportTimestamp) +
+            ", " + (hasVolume ? volume : detailLabel) + ", " + detailLabel;
+          return '<div class="device-batch-row ' + escapeHtml(className) +
+            '" role="listitem" aria-label="' + escapeHtml(accessibleDescription) +
+            '" title="' + escapeHtml(accessibleDescription) + '">' +
+            '<span class="device-batch-name">' + escapeHtml(batch.label) + '</span>' +
+            '<strong class="device-batch-volume">' + escapeHtml(volume) + '</strong>' +
+            '<span class="device-batch-date">' +
+            escapeHtml(formatBatchDate(batch.reportTimestamp)) + "</span></div>";
+        }).join("") + "</div></section>"
+      : "";
 
     return [
       '<article class="device-card">',
@@ -1427,11 +1675,12 @@
       showDeviceId ? '<span class="device-id">' + escapeHtml(id) + "</span>" : "",
       '</div><div class="device-connection-group"><span class="status-pill ', statusClass, '">', status,
       "</span>", deviceConnectionMarkup(reading, online), "</div></div>",
-      '<div class="device-location">⌖ ', escapeHtml(device.plant || "Location not set"), "</div>",
-      '<div class="device-expiry-slot">', simExpiryNoticeMarkup(device), "</div>",
-      '<div class="device-reading"><div class="reading-value">', flow,
-      online ? " <small>" + escapeHtml(flowUnit(device, reading)) + "</small>" : "",
-      "</div>", deviceMiniChart(online), "</div>",
+      '<div class="device-subhead"><div class="device-location">⌖ ',
+      escapeHtml(device.plant || "Location not set"), "</div>", expiryNotice, "</div>",
+      '<div class="device-reading"><div class="device-reading-primary"><span class="reading-label">',
+      escapeHtml(primaryLabel), '</span><div class="reading-value">', primaryValue,
+      online && primaryUnit ? " <small>" + escapeHtml(primaryUnit) + "</small>" : "",
+      "</div></div>", batchBreakdown, miniChart, "</div>",
       '<div class="device-meta"><div><span>Totalizer</span><strong>', totalizer,
       online ? " " + escapeHtml(volumeUnit(reading && reading.volumeUnit)) : "",
       '</strong></div><div><span>Last active</span><strong>',
@@ -1452,6 +1701,8 @@
       "<td>", simExpiryNoticeMarkup(device) || "—", "</td>",
       "<td>", reading ? formatNumber(displayFlowRate(reading), 2) +
         (online ? " " + escapeHtml(flowUnit(device, reading)) : "") : "—", "</td>",
+      "<td>", reading && reading.ai8CurrentUa != null
+        ? formatNumber(reading.ai8CurrentUa, 0) + (online ? " µA" : "") : "—", "</td>",
       "<td>", reading ? formatNumber(reading.totalizer, 3) +
         (online ? " " + escapeHtml(volumeUnit(reading.volumeUnit)) : "") : "—", "</td>",
       '<td><span class="table-status ', online ? "" : "offline", '">',
@@ -1767,7 +2018,7 @@
     host.className = "table-wrap";
     host.innerHTML = [
       '<table class="data-table"><thead><tr><th>Device ID</th><th>Name</th><th>Company</th>',
-      "<th>Location</th><th>SIM alert</th><th>Current flow</th><th>Totalizer</th><th>Status</th><th>Last reading</th>",
+      "<th>Location</th><th>SIM alert</th><th>Current flow</th><th>AI8 current</th><th>Totalizer</th><th>Status</th><th>Last reading</th>",
       "</tr></thead><tbody>", visible.map(deviceTableRow).join(""), "</tbody></table>"
     ].join("");
   }
@@ -1876,10 +2127,11 @@
     }
   }
 
-  function pageHeadingMarkup(title, description, icon) {
+  function pageHeadingMarkup(title, description, icon, actions) {
     return '<div class="page-heading"><div class="heading-title"><span class="heading-icon">' +
       icon + "</span><div><h1>" + escapeHtml(title) + "</h1><p>" +
-      escapeHtml(description) + "</p></div></div></div>";
+      escapeHtml(description) + "</p></div></div>" +
+      (actions ? '<div class="heading-actions">' + actions + "</div>" : "") + "</div>";
   }
 
   function historyDeviceOptions() {
@@ -1964,8 +2216,15 @@
 
   function renderFlowmetersPage() {
     ensureHistoryDevice();
+    refreshTodayFlow(companyDevices());
     app.innerHTML = [
-      pageHeadingMarkup("Flowmeters", "Live readings and connectivity for assigned devices", "◉"),
+      pageHeadingMarkup(
+        "Flowmeters",
+        "Live readings and connectivity for assigned devices",
+        "◉",
+        '<a class="button small" href="?display=tv" target="_blank" rel="noopener noreferrer" ' +
+          'aria-label="Open TV display in a new tab">▣ TV view</a>'
+      ),
       '<section class="panel device-overview"><div class="panel-heading">',
       '<div class="panel-title">Device overview</div><div class="toolbar">',
       '<label class="search-box"><span>⌕</span><input id="device-search" type="search" ' +
@@ -2597,7 +2856,7 @@
 
   function renderSettingsPage() {
     app.innerHTML = [
-      pageHeadingMarkup("Organization Settings", "Manage date and time display preferences for the selected organization", "⚙"),
+      pageHeadingMarkup("Organization Settings", "Manage display preferences and the daily flow batch schedule", "⚙"),
       settingsError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(settingsError) + "</p>" : "",
       settingsNotice ? '<p class="settings-notice" role="status">' + escapeHtml(settingsNotice) + "</p>" : "",
       '<section class="panel settings-form"><form data-admin-form="preferences"><h3>Display preferences</h3>',
@@ -2611,9 +2870,21 @@
       '>India (en-IN)</option><option value="en-US"' +
       (organizationPreferences.dateLocale === "en-US" ? " selected" : "") +
       '>United States (en-US)</option></select></div>',
+      '<div class="form-field"><label for="organization-batch-start">Operating day starts</label>',
+      '<input id="organization-batch-start" name="batchStartTime" type="time" required value="' +
+      escapeHtml(organizationPreferences.batchStartTime || "00:00") + '">',
+      '<small>Batch boundaries use this organization’s time zone.</small></div>',
+      '<div class="form-field"><label for="organization-batch-count">Batches per operating day</label>',
+      '<select id="organization-batch-count" name="batchCount">' +
+      [1, 2, 3, 4].map(function (count) {
+        return '<option value="' + count + '"' +
+          (Number(organizationPreferences.batchCount || 1) === count ? " selected" : "") +
+          ">" + count + (count === 1 ? " batch" : " batches") + "</option>";
+      }).join("") + "</select>",
+      '<small>The operating day is evenly divided into the selected number of batches.</small></div>',
       '<button class="button primary" type="submit"' + (settingsLoading ? " disabled" : "") +
       '>Save organization preferences</button></form></section>',
-      '<p class="production-note">These settings affect displayed timestamps and locale formatting; they do not change device measurements.</p>'
+      '<p class="production-note">Batch schedule changes apply immediately, including when a batch is in progress. Volume is calculated from each flowmeter’s recorded totalizer telemetry.</p>'
     ].join("");
   }
 
@@ -3096,7 +3367,7 @@
           return [company.companyId, company.companyName || company.companyId, company.logoKey || ""];
         });
       }
-      var selectedCompany = preferredCompanyId || companySelect.value;
+      var selectedCompany = preferredCompanyId || savedSelectedCompanyId() || companySelect.value;
       companySelect.innerHTML = companies.map(function (company) {
         return '<option value="' + escapeHtml(company[0]) + '" data-logo-key="' +
           escapeHtml(company[2]) + '">' + escapeHtml(company[1]) + "</option>";
@@ -3108,6 +3379,7 @@
       } else {
         companySelect.innerHTML = '<option value="">No assigned company</option>';
       }
+      saveSelectedCompanyId(companySelect.value);
       companySelect.disabled = companies.length === 0;
       updateCompanyHeader();
       updateNavigation();
@@ -3320,11 +3592,19 @@
         var preferenceResponse = await apiRequest(
           "/v1/admin/companies/" + encodeURIComponent(companySelect.value) + "/preferences",
           "PUT",
-          { timezone: values.get("timezone"), dateLocale: values.get("dateLocale") });
+          {
+            timezone: values.get("timezone"),
+            dateLocale: values.get("dateLocale"),
+            batchStartTime: values.get("batchStartTime"),
+            batchCount: Number(values.get("batchCount"))
+          });
         organizationPreferences = preferenceResponse.preferences;
         preferencesByCompany.set(companySelect.value, organizationPreferences);
         dateLocale = organizationPreferences.dateLocale;
         timezone = organizationPreferences.timezone;
+        todayFlowState.requestId += 1;
+        todayFlowState.updatedAt = 0;
+        todayFlowState.batchesByDevice = new Map();
         settingsNotice = "Organization preferences saved.";
         renderSettingsPage();
         return;
@@ -3415,6 +3695,7 @@
   async function signOut() {
     var authMode = sessionStorage.getItem(authModeKey);
     await clearSession();
+    sessionStorage.removeItem(tvDisplayStorageKey);
     if (authMode === "srp") {
       window.location.assign(redirectUri());
       return;
@@ -3436,6 +3717,7 @@
     document.getElementById("profile-role").textContent = tokenRoleLabel(accessToken) + " · Sign out";
     document.getElementById("profile-role").hidden = false;
     updateNavigation();
+    if (tvDisplay) activePage = "flowmeters";
 
     await loadReadings();
     refreshTimer = window.setInterval(loadReadings, 10000);
@@ -3443,7 +3725,7 @@
 
   async function start() {
     cognitoAuth.configure(config);
-    companySelect.replaceChildren();
+    companySelect.replaceChildren(new Option("Loading organizations…", ""));
     updateNavigation();
     document.getElementById("profile-name").textContent = "Sign in";
     document.getElementById("profile-role").textContent = "";
@@ -3505,6 +3787,7 @@
     });
     companySelect.addEventListener("change", async function () {
       parameterDialogDeviceId = "";
+      saveSelectedCompanyId(companySelect.value);
       updateCompanyHeader();
       historyResult = null;
       historyError = "";

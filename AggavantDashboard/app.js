@@ -2,6 +2,10 @@ const dummyData = window.AGGAVANT_DUMMY_DATA;
 if (!dummyData) throw new Error("Dashboard dummy data failed to load.");
 
 const companySelect = document.getElementById("company-select");
+const sampleCompanyIds = Object.keys(dummyData.companies);
+companySelect.replaceChildren(...sampleCompanyIds.map(companyId =>
+  new Option(dummyData.companies[companyId].displayName || companyId, companyId)));
+companySelect.value = sampleCompanyIds[0] || "";
 let activeCompany = companySelect.value;
 let tenantData = dummyData.companies[activeCompany];
 if (!tenantData) throw new Error(`No dashboard data configured for company "${activeCompany}".`);

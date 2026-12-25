@@ -2,6 +2,7 @@
 # Security & Credentials (CRITICAL - DO NOT COMMIT)
 Secrets.h
 **/Secrets.h
+firmware/ModbusRTU_IO_8CH/DeviceSecrets.h
 *.pem
 *.crt
 *.key
