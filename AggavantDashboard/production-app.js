@@ -104,6 +104,10 @@
   var adminError = "";
   var adminLoading = false;
   var editingDeviceId = "";
+  var addingDevice = false;
+  var deviceFormDraft = null;
+  var addingUser = false;
+  var userCreateDraft = null;
   var organizationPreferences = {
     timezone: "Asia/Kolkata",
     dateLocale: "en-IN",
@@ -678,15 +682,16 @@
     document.getElementById("notification-button").disabled = !authenticated;
     document.querySelectorAll(".side-nav .nav-item").forEach(function (item) {
       var page = item.dataset.page;
-      var isRestrictedPage = page === "users" || page === "settings" || page === "firmware";
+      var isRestrictedPage = page === "users" || page === "settings" ||
+        page === "firmware" || page === "organizations";
       var allowed = page === "devices" ? authenticated
-        : page === "firmware" ? isSuperAdmin
+        : page === "firmware" || page === "organizations" ? isSuperAdmin
         : page === "users" ? canManageCompanyUsers() : isSuperAdmin;
       item.hidden = authenticated && isRestrictedPage && !allowed;
       item.disabled = !authenticated || (isRestrictedPage && !allowed);
     });
     if (!authenticated || (activePage === "users" && !canManageCompanyUsers()) ||
-        (activePage === "firmware" && !isSuperAdmin)) {
+        ((activePage === "firmware" || activePage === "organizations") && !isSuperAdmin)) {
       activePage = "dashboard";
     }
   }
@@ -835,20 +840,29 @@
     return batches;
   }
 
-  function currentBatchSchedule() {
-    var now = Date.now();
+  function batchPreferencesForDevice(device) {
+    var startTime = device && typeof device.batchStartTime === "string"
+      ? device.batchStartTime : organizationPreferences.batchStartTime;
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(startTime || "")) startTime = "00:00";
+    var count = Number(device && device.batchCount != null
+      ? device.batchCount : organizationPreferences.batchCount);
+    if (!Number.isInteger(count) || count < 1 || count > 4) count = 1;
+    return { startTime: startTime, count: count };
+  }
+
+  function currentBatchSchedule(device, now) {
+    now = Number.isFinite(now) ? now : Date.now();
     var parts = timezoneParts(now);
     var year = Number(parts.year);
     var month = Number(parts.month);
     var day = Number(parts.day);
-    var startTime = /^\d{2}:\d{2}$/.test(organizationPreferences.batchStartTime || "")
-      ? organizationPreferences.batchStartTime : "00:00";
+    var preferences = batchPreferencesForDevice(device);
+    var startTime = preferences.startTime;
     var startParts = startTime.split(":").map(Number);
     var startMinutes = startParts[0] * 60 + startParts[1];
     var localMinutes = Number(parts.hour) * 60 + Number(parts.minute);
     var operatingDate = shiftedDate(year, month, day, localMinutes < startMinutes ? -1 : 0);
-    var count = Number(organizationPreferences.batchCount);
-    if (!Number.isInteger(count) || count < 1 || count > 4) count = 1;
+    var count = preferences.count;
     var batches = batchWindowsForDate(operatingDate, startParts, count, now);
     var activeBatch = batches.find(function (batch) { return batch.status === "active"; });
     return {
@@ -859,6 +873,13 @@
       count: count,
       batches: batches
     };
+  }
+
+  function batchScheduleKey(list, now) {
+    return [timezone].concat(list.map(function (device) {
+      var id = String(device.deviceId || "");
+      return id + ":" + currentBatchSchedule(device, now).key;
+    }).sort()).join("|");
   }
 
   function currentAndRecentBatchWindows(schedule, now) {
@@ -888,20 +909,102 @@
       .concat(completed.slice(0, 3));
   }
 
+  function todayFlowCacheKey(companyId) {
+    var userKey = selectedCompanyStorageKey();
+    var userKeyPrefix = "aggavant_selected_company_";
+    if (!companyId || userKey.indexOf(userKeyPrefix) !== 0) return "";
+    return "aggavant_today_flow_" +
+      encodeURIComponent(userKey.slice(userKeyPrefix.length)) + "_" +
+      encodeURIComponent(companyId);
+  }
+
+  function readTodayFlowCache(companyId, dateKey) {
+    var key = todayFlowCacheKey(companyId);
+    if (!key) return null;
+    try {
+      var serialized = window.sessionStorage.getItem(key);
+      if (!serialized) return null;
+      var cached = JSON.parse(serialized);
+      if (!cached || cached.version !== 1 || cached.dateKey !== dateKey ||
+          !Number.isFinite(cached.updatedAt) || cached.updatedAt > Date.now() ||
+          !(cached.total === null || Number.isFinite(cached.total)) ||
+          typeof cached.unit !== "string" || typeof cached.error !== "string" ||
+          !Array.isArray(cached.batchesByDevice)) return null;
+      var batchesByDevice = new Map();
+      cached.batchesByDevice.forEach(function (entry) {
+        var validBatches = Array.isArray(entry) && entry.length === 2 &&
+          typeof entry[0] === "string" && entry[1] &&
+          typeof entry[1].hasVolumeSource === "boolean" &&
+          Array.isArray(entry[1].batches) && entry[1].batches.every(function (batch) {
+            return batch && typeof batch.label === "string" &&
+              Number.isFinite(batch.start) && Number.isFinite(batch.end) &&
+              Number.isFinite(batch.reportTimestamp) &&
+              typeof batch.scheduleStatus === "string" && typeof batch.status === "string" &&
+              (batch.volume === null || Number.isFinite(batch.volume)) &&
+              typeof batch.unit === "string";
+          });
+        if (!validBatches) throw new Error("Cached batch report data has an invalid format.");
+        batchesByDevice.set(entry[0], entry[1]);
+      });
+      return {
+        total: cached.total,
+        unit: cached.unit,
+        error: cached.error,
+        updatedAt: cached.updatedAt,
+        batchesByDevice: batchesByDevice
+      };
+    } catch (error) {
+      console.warn("Could not restore cached batch reports:",
+        error && error.name ? error.name : "UnknownError");
+      try {
+        window.sessionStorage.removeItem(key);
+      } catch (removeError) {
+        console.warn("Could not remove invalid cached batch reports:",
+          removeError && removeError.name ? removeError.name : "UnknownError");
+      }
+      return null;
+    }
+  }
+
+  function saveTodayFlowCache(companyId, dateKey) {
+    var key = todayFlowCacheKey(companyId);
+    if (!key) return;
+    try {
+      window.sessionStorage.setItem(key, JSON.stringify({
+        version: 1,
+        dateKey: dateKey,
+        total: todayFlowState.total,
+        unit: todayFlowState.unit,
+        error: todayFlowState.error,
+        updatedAt: todayFlowState.updatedAt,
+        batchesByDevice: Array.from(todayFlowState.batchesByDevice.entries())
+      }));
+    } catch (error) {
+      console.warn("Could not cache batch reports:",
+        error && error.name ? error.name : "UnknownError");
+    }
+  }
+
   function refreshTodayFlow(list) {
-    var schedule = currentBatchSchedule();
+    var scheduleNow = Date.now();
     var companyId = companySelect.value;
-    var dayKey = schedule.key;
+    var dayKey = batchScheduleKey(list, scheduleNow);
+    var scheduledDevices = list.map(function (device) {
+      return { device: device, schedule: currentBatchSchedule(device, scheduleNow) };
+    });
     var contextChanged = todayFlowState.companyId !== companyId ||
       todayFlowState.dateKey !== dayKey;
     if (contextChanged) {
+      var cached = readTodayFlowCache(companyId, dayKey);
       todayFlowState.requestId += 1;
+      todayFlowState.companyId = companyId;
+      todayFlowState.dateKey = dayKey;
       todayFlowState.loading = false;
-      todayFlowState.updatedAt = 0;
-      todayFlowState.total = null;
-      todayFlowState.unit = "";
-      todayFlowState.error = "";
-      todayFlowState.batchesByDevice = new Map();
+      todayFlowState.updatedAt = cached ? cached.updatedAt : 0;
+      todayFlowState.total = cached ? cached.total : null;
+      todayFlowState.unit = cached ? cached.unit : "";
+      todayFlowState.error = cached ? cached.error : "";
+      todayFlowState.batchesByDevice = cached ? cached.batchesByDevice : new Map();
     }
     var alreadyLoaded = todayFlowState.companyId === companyId &&
       todayFlowState.dateKey === dayKey && todayFlowState.updatedAt &&
@@ -911,16 +1014,14 @@
     var requestId = ++todayFlowState.requestId;
     todayFlowState.companyId = companyId;
     todayFlowState.dateKey = dayKey;
-    todayFlowState.total = null;
-    todayFlowState.unit = "";
     todayFlowState.loading = true;
     todayFlowState.error = "";
-    todayFlowState.batchesByDevice = new Map();
-    var reportBatches = currentAndRecentBatchWindows(schedule, Date.now());
 
-    Promise.all(list.map(async function (device) {
+    Promise.all(scheduledDevices.map(async function (entry) {
+      var device = entry.device;
       var id = String(device.deviceId || "");
       if (!id) return { id: id, batches: [] };
+      var reportBatches = currentAndRecentBatchWindows(entry.schedule, scheduleNow);
       var batches = await Promise.all(reportBatches.map(async function (batch) {
         var to = Math.max(batch.start, Math.min(batch.end - 1, Date.now()));
         var result = await fetchHistoryRecords(id, "telemetry", batch.start, to);
@@ -1038,6 +1139,7 @@
       }
       todayFlowState.loading = false;
       todayFlowState.updatedAt = Date.now();
+      saveTodayFlowCache(companyId, dayKey);
       if (activePage === "dashboard") renderDashboard();
       else if (activePage === "flowmeters") renderFlowmetersPage();
     }).catch(function (error) {
@@ -1165,6 +1267,31 @@
     var trigger = Array.from(app.querySelectorAll("[data-open-parameter-dialog]")).find(function (button) {
       return button.getAttribute("data-open-parameter-dialog") === deviceId;
     });
+    if (trigger) trigger.focus();
+  }
+
+  function closeDeviceFormDialog() {
+    var deviceId = editingDeviceId;
+    var wasAddingDevice = addingDevice;
+    if (!deviceId && !wasAddingDevice) return;
+    editingDeviceId = "";
+    addingDevice = false;
+    deviceFormDraft = null;
+    renderAdminDevicesPage();
+    var trigger = wasAddingDevice
+      ? app.querySelector("[data-add-device]")
+      : Array.from(app.querySelectorAll("[data-edit-device]")).find(function (button) {
+        return button.getAttribute("data-edit-device") === deviceId;
+      });
+    if (trigger) trigger.focus();
+  }
+
+  function closeUserCreateDialog() {
+    if (!addingUser) return;
+    addingUser = false;
+    userCreateDraft = null;
+    renderAdminUsersPage();
+    var trigger = app.querySelector("[data-add-user]");
     if (trigger) trigger.focus();
   }
 
@@ -1364,9 +1491,9 @@
       return readingIsFresh(latestByDevice.get(String(device.deviceId || "")));
     });
     var offlineCount = list.length - reporting.length;
-    var schedule = currentBatchSchedule();
+    var scheduleNow = Date.now();
     var hasTodayFlow = todayFlowState.companyId === companySelect.value &&
-      todayFlowState.dateKey === schedule.key &&
+      todayFlowState.dateKey === batchScheduleKey(list, scheduleNow) &&
       Number.isFinite(todayFlowState.total);
     var latestReporting = reporting.map(function (device) {
       return { device: device, reading: latestByDevice.get(String(device.deviceId || "")) };
@@ -1376,7 +1503,7 @@
       return Number(right.reading.timestamp) - Number(left.reading.timestamp);
     })[0];
     var todayDetail = hasTodayFlow
-      ? "Recorded batches · refreshed every minute"
+      ? "Per-meter batch totals · refreshed every minute"
       : todayFlowState.loading ? "Loading recorded volume…" :
         todayFlowState.error || "Volume data unavailable";
 
@@ -1639,6 +1766,9 @@
     var batchData = todayFlowState.batchesByDevice.get(id);
     var batchBreakdown = batchData && batchData.hasVolumeSource
       ? '<section class="device-batches" aria-label="Batch reports">' +
+        '<div class="device-batch-heading"><span>Batch report</span><span class="device-batch-count">' +
+        batchData.batches.length + (batchData.batches.length === 1 ? " batch" : " batches") +
+        "</span></div>" +
         '<div class="device-batch-list" role="list">' +
         batchData.batches.map(function (batch) {
           var dataStatusLabel = batch.status === "active" ? "In progress" :
@@ -2238,7 +2368,8 @@
         '<button class="button small ' + (deviceView === "table" ? "primary" : "") +
         '" data-device-view="table" type="button">☷ Table</button></div></div></div>',
       '<div class="panel-body"><div id="device-list"></div></div></section>',
-      '<p class="production-note">Live status uses the latest authorized telemetry received within two minutes.</p>'
+      '<p class="production-note">Live status uses the latest authorized telemetry received within two minutes.</p>',
+      tvDisplay ? '<footer class="tv-brand-footer">Aggavant Tech Pvt Ltd</footer>' : ""
     ].join("");
     document.getElementById("device-status-filter").value = deviceStatusFilter;
     renderDeviceList();
@@ -2615,13 +2746,40 @@
       }).join("");
   }
 
-  function renderAdminDevicesPage() {
-    app.classList.remove("firmware-page-active");
+  function renderOrganizationsPage() {
     var companyId = companySelect.value;
     var selectedCompanyOption = companySelect.options[companySelect.selectedIndex];
     var selectedCompanyName = companyId && selectedCompanyOption
-      ? selectedCompanyOption.textContent
-      : "No company selected";
+      ? selectedCompanyOption.textContent : "No organization selected";
+    app.innerHTML = [
+      pageHeadingMarkup("Organization Management", "Create organizations and manage their branding", "▣"),
+      adminError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
+      '<section class="organization-page-grid">',
+      '<form class="panel form-panel organization-create-form" data-admin-form="company"><h3>Add organization</h3>',
+      '<div class="form-field"><label for="company-id-input">Organization ID</label>',
+      '<input id="company-id-input" name="companyId" maxlength="80" required pattern="[A-Za-z0-9][A-Za-z0-9_\\x2d]*"></div>',
+      '<div class="form-field"><label for="company-name-input">Organization name</label>',
+      '<input id="company-name-input" name="companyName" maxlength="120" required></div>',
+      '<button class="button primary" type="submit">Add organization</button></form>',
+      '<form class="panel form-panel company-logo-form" data-admin-form="company-logo">',
+      '<h3>Company logo</h3>',
+      '<p class="company-logo-help">Upload a logo for ' + escapeHtml(selectedCompanyName) +
+      '. It appears in the header for this organization’s users.</p>',
+      '<div class="form-field"><label for="company-logo-input">Logo image</label>',
+      '<div class="company-logo-file-picker"><span class="company-logo-file-button" aria-hidden="true">Choose File</span>',
+      '<span id="company-logo-file-name" class="company-logo-file-name" aria-live="polite">No file chosen</span>',
+      '<input id="company-logo-input" class="company-logo-file-input" name="companyLogo" type="file" ' +
+      'accept="image/png,image/jpeg,image/webp" required></div></div>',
+      '<small class="company-logo-help">PNG, JPEG, or WebP · maximum 2 MB</small>',
+      '<button class="button primary" type="submit"' + (companyId ? "" : " disabled") +
+      '>Upload logo</button></form></section>',
+      '<p class="production-note">Choose the organization from the selector in the top bar before uploading its logo.</p>'
+    ].join("");
+  }
+
+  function renderAdminDevicesPage() {
+    app.classList.remove("firmware-page-active");
+    var companyId = companySelect.value;
     var rows = adminDevices.map(function (device) {
       var inactive = device.state === "inactive";
       var storeInDynamo = device.storeInDynamo !== false;
@@ -2656,51 +2814,63 @@
     var editing = adminDevices.find(function (device) {
       return device.deviceId === editingDeviceId;
     });
-    app.innerHTML = [
-      pageHeadingMarkup("Device Management", "Provision flowmeters and manage their registry status", "◷"),
-      adminError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
-      '<section class="admin-columns">',
-      '<section class="panel organization-management-panel">',
-      '<form class="form-panel organization-create-form" data-admin-form="company"><h3>Add organization</h3>',
-      '<div class="form-field"><label for="company-id-input">Organization ID</label>',
-      '<input id="company-id-input" name="companyId" maxlength="80" required pattern="[A-Za-z0-9][A-Za-z0-9_\\x2d]*"></div>',
-      '<div class="form-field"><label for="company-name-input">Organization name</label>',
-      '<input id="company-name-input" name="companyName" maxlength="120" required></div>',
-      '<button class="button primary" type="submit">Add organization</button></form>',
-      '<form class="form-panel company-logo-form" data-admin-form="company-logo">',
-      '<h3>Company logo</h3>',
-      '<p class="company-logo-help">Upload a logo for ' + escapeHtml(selectedCompanyName) +
-      '. It appears in the header for this company’s users.</p>',
-      '<div class="form-field"><label for="company-logo-input">Logo image</label>',
-      '<div class="company-logo-file-picker"><span class="company-logo-file-button" aria-hidden="true">Choose File</span>',
-      '<span id="company-logo-file-name" class="company-logo-file-name" aria-live="polite">No file chosen</span>',
-      '<input id="company-logo-input" class="company-logo-file-input" name="companyLogo" type="file" ' +
-      'accept="image/png,image/jpeg,image/webp" required></div></div>',
-      '<small class="company-logo-help">PNG, JPEG, or WebP · maximum 2 MB</small>',
-      '<button class="button primary" type="submit"' + (companyId ? "" : " disabled") +
-      '>Upload logo</button></form></section>',
-      '<form class="panel form-panel" data-admin-form="device"><h3>' +
+    var deviceFormOpen = Boolean(editing || addingDevice);
+    var deviceFormValues = editing || (addingDevice && deviceFormDraft) || {};
+    var editingBatchPreferences = batchPreferencesForDevice(editing);
+    var deviceBatchStartTime = deviceFormValues.batchStartTime || editingBatchPreferences.startTime;
+    var deviceBatchCount = Number(deviceFormValues.batchCount) || editingBatchPreferences.count;
+    var deviceFormMarkup = deviceFormOpen ? [
+      '<div class="device-edit-dialog-backdrop" role="presentation">',
+      '<div class="device-edit-dialog" role="dialog" aria-modal="true" ' +
+      'aria-labelledby="device-form-dialog-title">',
+      '<button type="button" class="parameter-dialog-close" data-close-device-edit ' +
+      'aria-label="Close flowmeter form"><svg viewBox="0 0 16 16" aria-hidden="true">' +
+      '<path d="m4 4 8 8m0-8-8 8"></path></svg></button>',
+      adminError ? '<p class="empty-state error-state" role="alert">' +
+        escapeHtml(adminError) + "</p>" : "",
+      '<form class="panel form-panel" data-admin-form="device"><h3 id="device-form-dialog-title">' +
       (editing ? "Edit flowmeter" : "Add flowmeter") + "</h3>",
       '<div class="form-field"><label for="device-id-input">Device ID</label><input id="device-id-input" ' +
       'name="deviceId" maxlength="80" required pattern="[A-Za-z0-9][A-Za-z0-9_\\x2d]*" value="' +
-      escapeHtml(editing ? editing.deviceId : "") + '"' + (editing ? " disabled" : "") + "></div>",
+      escapeHtml(deviceFormValues.deviceId || "") + '"' + (editing ? " disabled" : "") + "></div>",
       '<div class="form-field"><label for="device-name-input">Name</label><input id="device-name-input" ' +
-      'name="name" maxlength="120" value="' + escapeHtml(editing ? editing.name || "" : "") + '"></div>',
+      'name="name" maxlength="120" value="' + escapeHtml(deviceFormValues.name || "") + '"></div>',
       '<div class="form-field"><label for="device-plant-input">Plant / location</label><input id="device-plant-input" ' +
-      'name="plant" maxlength="120" value="' + escapeHtml(editing ? editing.plant || "" : "") + '"></div>',
+      'name="plant" maxlength="120" value="' + escapeHtml(deviceFormValues.plant || "") + '"></div>',
       '<div class="form-field"><label for="device-model-input">Model</label><input id="device-model-input" ' +
-      'name="model" maxlength="80" value="' + escapeHtml(editing ? editing.model || "" : "") + '"></div>',
+      'name="model" maxlength="80" value="' + escapeHtml(deviceFormValues.model || "") + '"></div>',
       '<div class="form-field"><label for="device-sim-phone-input">SIM phone number</label><input id="device-sim-phone-input" ' +
       'name="simPhoneNumber" type="tel" maxlength="32" autocomplete="off" ' +
       'pattern="\\+?[0-9][0-9 ()-]{4,30}" title="Enter an international phone number with 6-15 digits." value="' +
-      escapeHtml(editing ? editing.simPhoneNumber || "" : "") + '"></div>',
+      escapeHtml(deviceFormValues.simPhoneNumber || "") + '"></div>',
       '<div class="form-field"><label for="device-sim-expiry-input">SIM expiry date</label><input id="device-sim-expiry-input" ' +
       'name="simExpiryDate" type="date" value="' +
-      escapeHtml(editing ? editing.simExpiryDate || "" : "") + '"></div>',
+      escapeHtml(deviceFormValues.simExpiryDate || "") + '"></div>',
+      '<div class="form-field"><label for="device-batch-start">Operating day starts</label>',
+      '<input id="device-batch-start" name="batchStartTime" type="time" required value="' +
+      escapeHtml(deviceBatchStartTime) + '">',
+      '<small>Batch boundaries use the organization time zone.</small></div>',
+      '<div class="form-field"><label for="device-batch-count">Batches per operating day</label>',
+      '<select id="device-batch-count" name="batchCount">' +
+      [1, 2, 3, 4].map(function (count) {
+        return '<option value="' + count + '"' +
+          (deviceBatchCount === count ? " selected" : "") +
+          ">" + count + (count === 1 ? " batch" : " batches") + "</option>";
+      }).join("") + "</select>",
+      '<small>This flowmeter’s operating day is divided evenly into these batches.</small></div>',
       '<div class="view-toggle"><button class="button primary" type="submit">' +
       (editing ? "Save changes" : "Add flowmeter") + "</button>" +
-      (editing ? '<button class="button" type="button" data-cancel-device>Edit cancel</button>' : "") +
-      "</div></form></section>",
+      '<button class="button" type="button" data-cancel-device>Cancel</button>' +
+      "</div></form></div></div>"
+    ].join("") : "";
+    app.innerHTML = [
+      pageHeadingMarkup("Device Management", "Provision flowmeters and manage their registry status", "◷",
+        '<button type="button" class="button primary" data-add-device>Add Flowmeter</button>'),
+      adminError && !deviceFormOpen
+        ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
+      '<section class="device-management-form">',
+      deviceFormMarkup,
+      "</section>",
       '<section class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Flowmeters · ' +
       escapeHtml(companySelect.options[companySelect.selectedIndex]
         ? companySelect.options[companySelect.selectedIndex].text : companyId || "No organization") +
@@ -2711,7 +2881,7 @@
       '<th>S3 archive</th><th class="actions-column-heading">Actions</th></tr></thead><tbody>' +
       (rows || '<tr><td colspan="10">No flowmeters are registered for this organization.</td></tr>') +
       "</tbody></table></div></section>",
-      '<p class="production-note">SIM expiry reminders appear beside the affected device starting 7 days before expiry and continue after expiry. They are shown in the dashboard only; no email is sent. These controls apply to future periodic summary telemetry; alarm records keep their existing DynamoDB handling. Storage is enabled by default for new and existing flowmeters. A setting change is sent to the device and applies when it receives the update; if it is offline, the retained setting is applied after reconnecting. DynamoDB summaries expire after about 90 days. When S3 is enabled, the existing Firehose pipeline archives summaries to S3 after its normal buffer interval (up to about 15 minutes), not after 90 days. S3 requires DynamoDB storage. Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately.</p>',
+      '<p class="production-note">Batch start time and batch count are configured independently for each flowmeter; all batch boundaries use the organization time zone. SIM expiry reminders appear beside the affected device starting 7 days before expiry and continue after expiry. They are shown in the dashboard only; no email is sent. These controls apply to future periodic summary telemetry; alarm records keep their existing DynamoDB handling. Storage is enabled by default for new and existing flowmeters. A setting change is sent to the device and applies when it receives the update; if it is offline, the retained setting is applied after reconnecting. DynamoDB summaries expire after about 90 days. When S3 is enabled, the existing Firehose pipeline archives summaries to S3 after its normal buffer interval (up to about 15 minutes), not after 90 days. S3 requires DynamoDB storage. Adding a flowmeter creates a registry record only; provision its AWS IoT Thing and unique certificate separately.</p>',
       renderParameterDialog()
     ].join("");
     updateFirmwareDeviceManagementLock();
@@ -2760,10 +2930,16 @@
   }
 
   function renderAdminUsersPage() {
+    var userDraft = addingUser ? userCreateDraft : null;
+    var selectedRole = isSuperAdmin && userDraft && userDraft.role === "Dealer"
+      ? "Dealer" : "EndUser";
+    var allDevices = !userDraft || userDraft.allDevices !== false;
+    var selectedDeviceIds = new Set(userDraft ? userDraft.assignedDeviceIds : []);
     var options = adminDevices.filter(function (device) {
       return device.state !== "inactive";
     }).map(function (device) {
-      return '<option value="' + escapeHtml(device.deviceId) + '">' +
+      return '<option value="' + escapeHtml(device.deviceId) + '"' +
+        (selectedDeviceIds.has(String(device.deviceId)) ? " selected" : "") + ">" +
         escapeHtml(device.name || device.deviceId) + " · " + escapeHtml(device.deviceId) + "</option>";
     }).join("");
     var rows = adminUsers.map(function (user, index) {
@@ -2786,7 +2962,8 @@
           'aria-label="Cancel preferred username edit">×</button></div></div>'
         : '<span>' + escapeHtml(preferredUsername || "Preferred username not set") + "</span>";
       var roleControl = isSuperAdmin
-        ? '<select name="role" aria-label="User role"' +
+        ? '<select class="user-role-select" form="' + formId + '" data-user-role name="role" ' +
+          'aria-label="User role"' +
           (isCognitoSuperAdmin
             ? ' disabled aria-disabled="true" title="Cognito SuperAdmin role cannot be changed"'
             : "") + ">" +
@@ -2797,46 +2974,69 @@
           "</select>"
         : '<span class="user-role-label">End user</span>';
       return '<tr><td>' + preferredUsernameMarkup + '</td><td>' +
-        escapeHtml(user.email || "—") + '</td><td><form id="' + formId +
-        '" class="inline-user-form" data-user-form="' +
-        escapeHtml(user.userId) + '"><input type="hidden" name="companyId" value="' +
-        escapeHtml(companySelect.value) + '">' + roleControl +
-        '<select name="state" aria-label="User status"' +
+        escapeHtml(user.email || "—") + '</td><td>' + roleControl + '</td><td>' +
+        '<select class="user-status-select" form="' + formId + '" name="state" aria-label="User status"' +
         (isCognitoSuperAdmin
           ? ' disabled aria-disabled="true" title="Cognito SuperAdmin status cannot be changed"'
           : "") + "><option value=\"active\"" +
         (user.state !== "inactive" ? " selected" : "") + '>Active</option><option value="inactive"' +
-        (user.state === "inactive" ? " selected" : "") + '>Inactive</option></select>' +
+        (user.state === "inactive" ? " selected" : "") + '>Inactive</option></select></td><td>' +
         '<span class="user-assignment-label" data-user-assignment-all' +
         (isDealerMembership ? "" : " hidden") + '>All company flowmeters</span>' +
-        '<input name="assignedDeviceIds" aria-label="Assigned device IDs" value="' +
+        '<input class="user-assignment-input" id="user-assignment-' + index + '" form="' + formId +
+        '" name="assignedDeviceIds" aria-label="Assigned device IDs" value="' +
         escapeHtml(assigned) + '" placeholder="* for all or comma-separated IDs"' +
         (isDealerMembership ? " hidden disabled" : "") + '>' +
-        '<button class="button small" type="submit">Save</button></form></td></tr>';
+        '</td><td><form id="' + formId + '" class="inline-user-form" data-user-form="' +
+        escapeHtml(user.userId) + '"><input type="hidden" name="companyId" value="' +
+        escapeHtml(companySelect.value) + '"><button class="button small" type="submit">Save</button>' +
+        '</form></td></tr>';
     }).join("");
     var roleField = isSuperAdmin
       ? '<div class="form-field"><label for="user-role-input">Role</label><select id="user-role-input" name="role">' +
-        '<option value="Dealer">Dealer</option><option value="EndUser" selected>End user</option></select></div>'
+        '<option value="Dealer"' + (selectedRole === "Dealer" ? " selected" : "") +
+        '>Dealer</option><option value="EndUser"' + (selectedRole === "EndUser" ? " selected" : "") +
+        '>End user</option></select></div>'
       : '<div class="form-field"><label>Role</label><p>End user (Dealer-managed)</p></div>';
     var description = isSuperAdmin
       ? "Create accounts and maintain company and device access"
       : "Create EndUsers and manage access within your company";
-    app.innerHTML = [
-      pageHeadingMarkup("User Management", description, "♙"),
-      adminError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
-      '<form class="panel form-panel admin-user-create" data-admin-form="user"><h3>Create user</h3>',
+    var userCreateDialogMarkup = addingUser ? [
+      '<div class="user-create-dialog-backdrop" role="presentation">',
+      '<div class="user-create-dialog" role="dialog" aria-modal="true" ' +
+      'aria-labelledby="user-create-dialog-title">',
+      '<button type="button" class="parameter-dialog-close" data-close-user-create ' +
+      'aria-label="Close Add User dialog"><svg viewBox="0 0 16 16" aria-hidden="true">' +
+      '<path d="m4 4 8 8m0-8-8 8"></path></svg></button>',
+      adminError ? '<p class="empty-state error-state" role="alert">' +
+        escapeHtml(adminError) + "</p>" : "",
+      '<form class="panel form-panel admin-user-create" data-admin-form="user">' +
+      '<h3 id="user-create-dialog-title">Add user</h3>',
       '<div class="form-field"><label for="user-name-input">Full name / Preferred username</label><input id="user-name-input" ' +
-      'name="displayName" maxlength="120" required></div>',
+      'name="displayName" maxlength="120" required value="' +
+      escapeHtml(userDraft && userDraft.displayName || "") + '"></div>',
       '<div class="form-field"><label for="user-email-input">Email address</label><input id="user-email-input" ' +
-      'name="email" type="email" maxlength="254" required></div>',
+      'name="email" type="email" maxlength="254" required value="' +
+      escapeHtml(userDraft && userDraft.email || "") + '"></div>',
       roleField,
-      '<div id="user-device-assignment">',
-      '<label class="assignment-all"><input id="user-all-devices" type="checkbox" checked> Access all flowmeters in this organization</label>',
+      '<div id="user-device-assignment"' + (selectedRole === "Dealer" ? " hidden" : "") + '>',
+      '<label class="assignment-all"><input id="user-all-devices" type="checkbox"' +
+      (allDevices ? " checked" : "") + '> Access all flowmeters in this organization</label>',
       '<div class="form-field"><label for="user-assigned-devices">Or select assigned flowmeters</label>',
-      '<select id="user-assigned-devices" name="assignedDeviceIds" multiple size="4" disabled>' +
+      '<select id="user-assigned-devices" name="assignedDeviceIds" multiple size="4"' +
+      (allDevices ? " disabled" : "") + '>' +
       (options || '<option disabled>No active flowmeters</option>') + '</select></div>',
       '</div>',
-      '<button class="button primary" type="submit">Create user and send invitation</button></form>',
+      '<div class="view-toggle"><button class="button primary" type="submit">Create user and send invitation</button>' +
+      '<button class="button" type="button" data-cancel-user-create>Cancel</button></div></form></div></div>'
+    ].join("") : "";
+    app.innerHTML = [
+      pageHeadingMarkup("User Management", description, "♙",
+        '<button type="button" class="button primary" data-add-user' +
+        (companySelect.value && canManageCompanyUsers() ? "" : " disabled") + '>Add User</button>'),
+      adminError && !addingUser
+        ? '<p class="empty-state error-state" role="alert">' + escapeHtml(adminError) + "</p>" : "",
+      userCreateDialogMarkup,
       '<section class="panel wide-panel"><div class="panel-heading"><div class="panel-title">Users · ' +
       escapeHtml(companySelect.options[companySelect.selectedIndex]
         ? companySelect.options[companySelect.selectedIndex].text : companySelect.value || "No organization") +
@@ -2844,9 +3044,10 @@
       (adminLoading ? "Loading…" : adminUsers.length + " users") +
       '</span><button class="button small" type="button" data-refresh-admin-users' +
       (adminLoading ? " disabled" : "") + '>↻ Refresh</button></div></div>' +
-      '<div class="table-wrap"><table class="data-table"><thead><tr>' +
-      "<th>User Name</th><th>Email Address</th><th>Role, status and assignments</th></tr></thead><tbody>" +
-      (rows || '<tr><td colspan="3">' +
+      '<div class="table-wrap"><table class="data-table user-management-table"><thead><tr>' +
+      "<th>User Name</th><th>Email Address</th><th>Role</th><th>Status</th>" +
+      "<th>Assignments</th><th>Actions</th></tr></thead><tbody>" +
+      (rows || '<tr><td colspan="6">' +
         (isSuperAdmin ? "No users are assigned to this organization." : "No EndUsers are assigned to this organization.") +
         "</td></tr>") +
       "</tbody></table></div></section>",
@@ -2856,7 +3057,7 @@
 
   function renderSettingsPage() {
     app.innerHTML = [
-      pageHeadingMarkup("Organization Settings", "Manage display preferences and the daily flow batch schedule", "⚙"),
+      pageHeadingMarkup("Organization Settings", "Manage organization-wide display preferences", "⚙"),
       settingsError ? '<p class="empty-state error-state" role="alert">' + escapeHtml(settingsError) + "</p>" : "",
       settingsNotice ? '<p class="settings-notice" role="status">' + escapeHtml(settingsNotice) + "</p>" : "",
       '<section class="panel settings-form"><form data-admin-form="preferences"><h3>Display preferences</h3>',
@@ -2870,21 +3071,9 @@
       '>India (en-IN)</option><option value="en-US"' +
       (organizationPreferences.dateLocale === "en-US" ? " selected" : "") +
       '>United States (en-US)</option></select></div>',
-      '<div class="form-field"><label for="organization-batch-start">Operating day starts</label>',
-      '<input id="organization-batch-start" name="batchStartTime" type="time" required value="' +
-      escapeHtml(organizationPreferences.batchStartTime || "00:00") + '">',
-      '<small>Batch boundaries use this organization’s time zone.</small></div>',
-      '<div class="form-field"><label for="organization-batch-count">Batches per operating day</label>',
-      '<select id="organization-batch-count" name="batchCount">' +
-      [1, 2, 3, 4].map(function (count) {
-        return '<option value="' + count + '"' +
-          (Number(organizationPreferences.batchCount || 1) === count ? " selected" : "") +
-          ">" + count + (count === 1 ? " batch" : " batches") + "</option>";
-      }).join("") + "</select>",
-      '<small>The operating day is evenly divided into the selected number of batches.</small></div>',
       '<button class="button primary" type="submit"' + (settingsLoading ? " disabled" : "") +
       '>Save organization preferences</button></form></section>',
-      '<p class="production-note">Batch schedule changes apply immediately, including when a batch is in progress. Volume is calculated from each flowmeter’s recorded totalizer telemetry.</p>'
+      '<p class="production-note">The organization time zone controls timestamps and batch boundaries. Configure each flowmeter’s operating day start and batch count in Device Management.</p>'
     ].join("");
   }
 
@@ -3303,6 +3492,7 @@
       return isSuperAdmin ? loadAdminDevices() : Promise.resolve();
     }
     if (!isSuperAdmin) return;
+    if (activePage === "organizations") return Promise.resolve();
     if (activePage === "settings") return loadOrganizationPreferences();
     return Promise.resolve();
   }
@@ -3330,6 +3520,9 @@
     } else if (activePage === "devices") {
       if (isSuperAdmin) renderAdminDevicesPage();
       else renderAuthorizedDeviceManagementPage();
+    } else if (activePage === "organizations") {
+      if (isSuperAdmin) renderOrganizationsPage();
+      else renderDashboard();
     } else if (activePage === "firmware") {
       if (isSuperAdmin) renderFirmwareUpdatePage();
       else renderDashboard();
@@ -3550,8 +3743,22 @@
           plant: values.get("plant"),
           model: values.get("model"),
           simPhoneNumber: values.get("simPhoneNumber"),
-          simExpiryDate: values.get("simExpiryDate")
+          simExpiryDate: values.get("simExpiryDate"),
+          batchStartTime: values.get("batchStartTime"),
+          batchCount: Number(values.get("batchCount"))
         };
+        if (!editingDeviceId) {
+          deviceFormDraft = {
+            deviceId: values.get("deviceId"),
+            name: values.get("name"),
+            plant: values.get("plant"),
+            model: values.get("model"),
+            simPhoneNumber: values.get("simPhoneNumber"),
+            simExpiryDate: values.get("simExpiryDate"),
+            batchStartTime: values.get("batchStartTime"),
+            batchCount: Number(values.get("batchCount"))
+          };
+        }
         if (editingDeviceId) {
           await apiRequest("/v1/admin/devices/" + encodeURIComponent(editingDeviceId), "PATCH", deviceBody);
           editingDeviceId = "";
@@ -3560,6 +3767,8 @@
           deviceBody.deviceId = values.get("deviceId");
           deviceBody.companyId = companySelect.value;
           await apiRequest("/v1/admin/devices", "POST", deviceBody);
+          addingDevice = false;
+          deviceFormDraft = null;
           showToast("Flowmeter added.");
         }
         await loadReadings();
@@ -3569,9 +3778,17 @@
       if (formType === "user") {
         var assignment = { companyId: companySelect.value };
         var requestedRole = isSuperAdmin ? values.get("role") : "EndUser";
-        if (requestedRole !== "Dealer" && !document.getElementById("user-all-devices").checked) {
-          var selectedIds = Array.from(form.querySelectorAll(
+        var allDevicesCheckbox = form.querySelector("#user-all-devices");
+        var selectedIds = Array.from(form.querySelectorAll(
             "#user-assigned-devices option:checked")).map(function (option) { return option.value; });
+        userCreateDraft = {
+          displayName: values.get("displayName"),
+          email: values.get("email"),
+          role: requestedRole,
+          allDevices: allDevicesCheckbox.checked,
+          assignedDeviceIds: selectedIds
+        };
+        if (requestedRole !== "Dealer" && !allDevicesCheckbox.checked) {
           if (selectedIds.length === 0) {
             throw new Error("Select at least one flowmeter or enable access to all flowmeters.");
           }
@@ -3584,6 +3801,8 @@
           role: requestedRole,
           assignedDeviceIds: requestedRole === "Dealer" ? undefined : assignment.assignedDeviceIds
         });
+        addingUser = false;
+        userCreateDraft = null;
         showToast("User invitation sent.");
         await loadAdminUsers();
         return;
@@ -3594,9 +3813,7 @@
           "PUT",
           {
             timezone: values.get("timezone"),
-            dateLocale: values.get("dateLocale"),
-            batchStartTime: values.get("batchStartTime"),
-            batchCount: Number(values.get("batchCount"))
+            dateLocale: values.get("dateLocale")
           });
         organizationPreferences = preferenceResponse.preferences;
         preferencesByCompany.set(companySelect.value, organizationPreferences);
@@ -3618,6 +3835,10 @@
         settingsError = error.message;
         settingsNotice = "";
         renderSettingsPage();
+      } else if ((formType === "company" || formType === "company-logo") &&
+          activePage === "organizations") {
+        adminError = error.message;
+        renderOrganizationsPage();
       } else {
         adminError = error.message;
         if (formType === "device") renderAdminDevicesPage();
@@ -3744,6 +3965,11 @@
       item.addEventListener("click", function () {
         if (item.disabled || item.hidden) return;
         parameterDialogDeviceId = "";
+        editingDeviceId = "";
+        addingDevice = false;
+        deviceFormDraft = null;
+        addingUser = false;
+        userCreateDraft = null;
         activePage = item.dataset.page;
         historyResult = null;
         historyError = "";
@@ -3782,11 +4008,18 @@
     });
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
-        if (parameterDialogDeviceId) closeParameterDialog();
+        if (addingUser) closeUserCreateDialog();
+        else if (editingDeviceId || addingDevice) closeDeviceFormDialog();
+        else if (parameterDialogDeviceId) closeParameterDialog();
       }
     });
     companySelect.addEventListener("change", async function () {
       parameterDialogDeviceId = "";
+      editingDeviceId = "";
+      addingDevice = false;
+      deviceFormDraft = null;
+      addingUser = false;
+      userCreateDraft = null;
       saveSelectedCompanyId(companySelect.value);
       updateCompanyHeader();
       historyResult = null;
@@ -3799,11 +4032,12 @@
     app.addEventListener("click", function (event) {
       var target = event.target.closest(
         "#refresh-button, [data-device-view], #load-history-button, #export-history-button, #print-report-button, " +
-        "[data-edit-device], [data-device-state], [data-storage-toggle], [data-cancel-device], " +
+        "[data-add-user], [data-close-user-create], [data-cancel-user-create], .user-create-dialog-backdrop, " +
+        "[data-add-device], [data-edit-device], [data-device-state], [data-storage-toggle], [data-cancel-device], " +
         "[data-edit-preferred-username], [data-cancel-preferred-username], [data-refresh-admin-users], " +
         "[data-firmware-batch-continue], [data-firmware-batch-stop], " +
         "[data-parameter-action], [data-open-parameter-dialog], [data-close-parameter-dialog], " +
-        ".parameter-dialog-backdrop");
+        "[data-close-device-edit], .device-edit-dialog-backdrop, .parameter-dialog-backdrop");
       if (!target) return;
       if (target.hasAttribute("data-firmware-batch-continue")) {
         if (!firmwareBatch || firmwareBatch.state !== "paused") return;
@@ -3830,6 +4064,10 @@
         if (event.target === target) {
           closeParameterDialog();
         }
+      } else if (target.classList.contains("user-create-dialog-backdrop")) {
+        if (event.target === target) closeUserCreateDialog();
+      } else if (target.classList.contains("device-edit-dialog-backdrop")) {
+        if (event.target === target) closeDeviceFormDialog();
       } else if (target.hasAttribute("data-open-parameter-dialog")) {
         parameterDialogDeviceId = target.getAttribute("data-open-parameter-dialog");
         renderParameterPage();
@@ -3837,6 +4075,11 @@
         if (closeButton) closeButton.focus();
       } else if (target.hasAttribute("data-close-parameter-dialog")) {
         closeParameterDialog();
+      } else if (target.hasAttribute("data-close-user-create") ||
+          target.hasAttribute("data-cancel-user-create")) {
+        closeUserCreateDialog();
+      } else if (target.hasAttribute("data-close-device-edit")) {
+        closeDeviceFormDialog();
       } else if (target.id === "refresh-button") {
         loadReadings();
       } else if (target.getAttribute("data-parameter-action") === "read") {
@@ -3847,9 +4090,28 @@
         exportHistoryCsv();
       } else if (target.id === "print-report-button") {
         window.print();
+      } else if (target.hasAttribute("data-add-user")) {
+        addingUser = true;
+        userCreateDraft = null;
+        adminError = "";
+        renderAdminUsersPage();
+        var userNameInput = app.querySelector("#user-name-input");
+        if (userNameInput) userNameInput.focus();
+      } else if (target.hasAttribute("data-add-device")) {
+        editingDeviceId = "";
+        addingDevice = true;
+        deviceFormDraft = null;
+        adminError = "";
+        renderAdminDevicesPage();
+        var deviceIdInput = app.querySelector("#device-id-input");
+        if (deviceIdInput) deviceIdInput.focus();
       } else if (target.hasAttribute("data-edit-device")) {
         editingDeviceId = target.getAttribute("data-edit-device");
+        addingDevice = false;
+        deviceFormDraft = null;
         renderAdminDevicesPage();
+        var editCloseButton = app.querySelector("[data-close-device-edit]");
+        if (editCloseButton) editCloseButton.focus();
       } else if (target.hasAttribute("data-device-state")) {
         updateDeviceState(target.getAttribute("data-device-id"), target.getAttribute("data-device-state"));
       } else if (target.hasAttribute("data-storage-toggle")) {
@@ -3859,8 +4121,7 @@
           target.getAttribute("aria-checked") !== "true",
           target);
       } else if (target.hasAttribute("data-cancel-device")) {
-        editingDeviceId = "";
-        renderAdminDevicesPage();
+        closeDeviceFormDialog();
       } else if (target.hasAttribute("data-edit-preferred-username")) {
         var cell = target.closest(".preferred-username-cell");
         var display = cell.querySelector(".preferred-username-display");
@@ -4012,10 +4273,10 @@
       } else if (event.target.id === "user-role-input") {
         var assignmentPanel = document.getElementById("user-device-assignment");
         if (assignmentPanel) assignmentPanel.hidden = event.target.value === "Dealer";
-      } else if (event.target.matches(".inline-user-form select[name='role']")) {
-        var userForm = event.target.closest(".inline-user-form");
-        var assignmentInput = userForm.querySelector("[name='assignedDeviceIds']");
-        var allCompanyLabel = userForm.querySelector("[data-user-assignment-all]");
+      } else if (event.target.hasAttribute("data-user-role")) {
+        var userRow = event.target.closest("tr");
+        var assignmentInput = userRow.querySelector(".user-assignment-input");
+        var allCompanyLabel = userRow.querySelector("[data-user-assignment-all]");
         var dealerMembership = event.target.value === "Dealer";
         assignmentInput.hidden = dealerMembership;
         assignmentInput.disabled = dealerMembership;

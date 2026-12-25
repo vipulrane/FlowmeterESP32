@@ -634,6 +634,8 @@ class ApiHandlerSecurityTest {
                 "name", AttributeValue.builder().s("Line 1").build(),
                 "simPhoneNumber", AttributeValue.builder().s("+91 9876543210").build(),
                 "simExpiryDate", AttributeValue.builder().s("2026-12-28").build(),
+                "batchStartTime", AttributeValue.builder().s("06:30").build(),
+                "batchCount", AttributeValue.builder().n("3").build(),
                 "certificatePem", AttributeValue.builder().s("private-certificate").build(),
                 "wifiPassword", AttributeValue.builder().s("private-password").build(),
                 "internalRecord", AttributeValue.builder().s("internal").build());
@@ -645,6 +647,8 @@ class ApiHandlerSecurityTest {
                 "companyId", "company-1",
                 "name", "Line 1",
                 "simExpiryDate", "2026-12-28",
+                "batchStartTime", "06:30",
+                "batchCount", 3L,
                 "storeInDynamo", true,
                 "storeInS3", true), response);
     }
@@ -922,7 +926,8 @@ class ApiHandlerSecurityTest {
         APIGatewayV2HTTPEvent event = authorizedRequest(
                 "admin-1", "/v1/admin/devices", "POST",
                 Map.of("cognito:groups", "[\"SuperAdmin\"]"),
-                "{\"deviceId\":\"meter-1\",\"companyId\":\"company-1\",\"name\":\"Line 1\"}");
+                "{\"deviceId\":\"meter-1\",\"companyId\":\"company-1\",\"name\":\"Line 1\","
+                        + "\"batchStartTime\":\"06:30\",\"batchCount\":3}");
 
         var response = handler.handleRequest(event, null);
 
@@ -930,9 +935,83 @@ class ApiHandlerSecurityTest {
         assertEquals("devices", written.get().tableName());
         assertEquals("company-1", written.get().item().get("companyId").s());
         assertEquals("active", written.get().item().get("state").s());
+        assertEquals("06:30", written.get().item().get("batchStartTime").s());
+        assertEquals("3", written.get().item().get("batchCount").n());
         assertTrue(written.get().item().get("storeInDynamo").bool());
         assertTrue(written.get().item().get("storeInS3").bool());
         assertEquals("attribute_not_exists(deviceId)", written.get().conditionExpression());
+    }
+
+    @Test
+    void superAdminCanUpdatePerDeviceBatchPreferences() {
+        AtomicReference<PutItemRequest> written = new AtomicReference<>();
+        Map<String, AttributeValue> existing = Map.of(
+                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "batchStartTime", AttributeValue.builder().s("00:00").build(),
+                "batchCount", AttributeValue.builder().n("1").build());
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(existing).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        written.set((PutItemRequest) arguments[0]);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+
+        var response = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/admin/devices/meter-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"batchStartTime\":\"05:45\",\"batchCount\":4}"), null);
+
+        assertEquals(200, response.getStatusCode());
+        assertEquals("05:45", written.get().item().get("batchStartTime").s());
+        assertEquals("4", written.get().item().get("batchCount").n());
+        assertTrue(response.getBody().contains("\"batchStartTime\":\"05:45\""));
+        assertTrue(response.getBody().contains("\"batchCount\":4"));
+    }
+
+    @Test
+    void invalidPerDeviceBatchPreferencesAreRejected() {
+        AtomicBoolean itemWritten = new AtomicBoolean();
+        Map<String, AttributeValue> existing = Map.of(
+                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                "companyId", AttributeValue.builder().s("company-1").build());
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("getItem".equals(method.getName())) {
+                        return GetItemResponse.builder().item(existing).build();
+                    }
+                    if ("putItem".equals(method.getName())) {
+                        itemWritten.set(true);
+                        return PutItemResponse.builder().build();
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, null, "devices", "memberships",
+                "summaries", "alarms", "companies", "preferences", "pool");
+
+        var invalidCount = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/admin/devices/meter-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"batchCount\":5}"), null);
+        var invalidTime = handler.handleRequest(authorizedRequest(
+                "admin-1", "/v1/admin/devices/meter-1", "PATCH",
+                Map.of("cognito:groups", "[\"SuperAdmin\"]"),
+                "{\"batchStartTime\":\"24:00\"}"), null);
+
+        assertEquals(400, invalidCount.getStatusCode());
+        assertEquals(400, invalidTime.getStatusCode());
+        assertFalse(itemWritten.get());
     }
 
     @Test

@@ -853,7 +853,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         Map<String, Object> body = requestBody(event);
         rejectUnknownFields(body, Set.of(
                 "deviceId", "companyId", "name", "plant", "model", "flowUnitLabel",
-                "simPhoneNumber", "simExpiryDate"));
+                "simPhoneNumber", "simExpiryDate", "batchStartTime", "batchCount"));
         String deviceId = requirePathId(requiredString(body, "deviceId", 80), "Device ID");
         String companyId = requirePathId(requiredString(body, "companyId", 80), "Company ID");
         Map<String, AttributeValue> company = requireCompany(companyId);
@@ -867,6 +867,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         putIfPresent(item, "flowUnitLabel", optionalString(body, "flowUnitLabel", 40));
         putIfPresent(item, "simPhoneNumber", optionalSimPhoneNumber(body));
         putIfPresent(item, "simExpiryDate", optionalLocalDate(body, "simExpiryDate"));
+        item.put("batchStartTime", stringAttribute(validatedBatchStartTime(body, "00:00")));
+        item.put("batchCount", numberAttribute(validatedBatchCount(body, 1)));
         item.put("storeInDynamo", booleanAttribute(
                 optionalBoolean(body, "storeInDynamo", true)));
         item.put("storeInS3", booleanAttribute(
@@ -885,7 +887,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         Map<String, Object> body = requestBody(event);
         rejectUnknownFields(body, Set.of(
                 "name", "plant", "model", "flowUnitLabel", "simPhoneNumber", "simExpiryDate",
-                "state", "storeInDynamo", "storeInS3"));
+                "state", "storeInDynamo", "storeInS3", "batchStartTime", "batchCount"));
         Map<String, AttributeValue> existingItem = dynamo.getItem(GetItemRequest.builder()
                 .tableName(devicesTable)
                 .key(Map.of("deviceId", stringAttribute(deviceId)))
@@ -921,6 +923,12 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             } else {
                 item.put("simExpiryDate", stringAttribute(value));
             }
+        }
+        if (body.containsKey("batchStartTime")) {
+            item.put("batchStartTime", stringAttribute(validatedBatchStartTime(body, "00:00")));
+        }
+        if (body.containsKey("batchCount")) {
+            item.put("batchCount", numberAttribute(validatedBatchCount(body, 1)));
         }
         if (body.containsKey("state")) {
             String state = requiredString(body, "state", 16);
@@ -1642,6 +1650,20 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return (int) numericValue;
     }
 
+    private static String validatedBatchStartTime(Map<String, Object> body, String fallback) {
+        String value = body.containsKey("batchStartTime")
+                ? requiredString(body, "batchStartTime", 5) : fallback;
+        if (!value.matches("(?:[01]\\d|2[0-3]):[0-5]\\d")) {
+            throw new BadRequestException("'batchStartTime' must be a 24-hour time in HH:mm format");
+        }
+        return value;
+    }
+
+    private static int validatedBatchCount(Map<String, Object> body, int fallback) {
+        return body.containsKey("batchCount")
+                ? requiredInteger(body, "batchCount", 1, 4) : fallback;
+    }
+
     private static String optionalString(Map<String, Object> body, String field, int maximumLength) {
         if (!body.containsKey(field) || body.get(field) == null) return null;
         if (!(body.get(field) instanceof String text) || text.length() > maximumLength) {
@@ -2179,7 +2201,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     static Map<String, Object> toPublicDeviceMap(Map<String, AttributeValue> item) {
         Set<String> allowedFields = Set.of(
                 "deviceId", "companyId", "companyName", "name", "plant", "model", "flowUnitLabel",
-                "simExpiryDate", "state");
+                "simExpiryDate", "state", "batchStartTime", "batchCount");
         Map<String, Object> result = new HashMap<>();
         item.forEach((key, value) -> {
             if (allowedFields.contains(key)) {
