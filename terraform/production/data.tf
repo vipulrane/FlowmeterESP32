@@ -28,6 +28,31 @@ resource "aws_dynamodb_table" "summaries" {
   }
 }
 
+resource "aws_dynamodb_table" "batch_summaries" {
+  name         = "${var.project_name}-batch-summaries-${var.environment}"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "companyId"
+  range_key    = "batchKey"
+
+  attribute {
+    name = "companyId"
+    type = "S"
+  }
+
+  attribute {
+    name = "batchKey"
+    type = "S"
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  server_side_encryption {
+    enabled = false
+  }
+}
+
 resource "aws_dynamodb_table" "alarms" {
   name         = "${var.project_name}-alarms-${var.environment}"
   billing_mode = "PAY_PER_REQUEST"

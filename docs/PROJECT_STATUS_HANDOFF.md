@@ -1,6 +1,6 @@
 # Flowmeter Project Status and Handoff
 
-_Status as of 18 December 2026_
+_Status as of 25 December 2026_
 
 ## Current status
 
@@ -16,7 +16,7 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 
 ### Firmware and device connectivity
 
-- Firmware telemetry sampling/publishing was changed to a 10-second interval in the repository firmware and in the local flash-source copy at `C:\Users\vipul\AggavantDevTest\ESP32_Flowmeter_DEV_01`.
+- Flowmeter firmware samples locally every 10 seconds and publishes aggregated summaries every 60 seconds. The Modbus RTU IO 8CH publisher also sends telemetry every 60 seconds. The Dev Test flash-source copy was updated to publish summaries every 60 seconds.
 - Telemetry now carries `currentFlowRate` from the latest Modbus sample separately from `avgFlowRate`. The dashboard uses the latest value for live cards, trends, device tables, and per-reading history; older records fall back to `avgFlowRate`.
 - The existing GSM/SIM manager was not changed as part of the interval update.
 - Firmware compilation and a complete device-to-AWS publish test have not been verified in this handoff. The C: flash-source copy is outside this repository, so it is not tracked here; keep it synchronized with the repository firmware.
@@ -24,7 +24,7 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 ### Frontend
 
 - The authenticated dashboard now shows live summary cards, a flow trend, device status, recent readings, and a device overview with search, status filtering, and card/table views.
-- The page polls the device list and each device's latest reading every 10 seconds.
+- The page polls the device list and each device's latest reading every 60 seconds.
 - The latest dashboard refresh adds four summary cards, firmware-mapped flow and volume units, updated navigation/dashboard icons, and Online/Offline status based only on reading freshness; alarm events remain separate. “Total Flow Today” sums same-day telemetry deltas using the organization timezone, refreshes hourly, and is shown as unavailable when records are incomplete or units differ.
 - The trend is built from up to 60 readings held in browser memory. It is not a historical backend chart and resets when the page is reloaded.
 - The Flowmeters page, single-device Analytics page, and Reports page are wired to authorized API data. History is on-demand, bounded to one device and at most seven days; CSV and browser print/PDF exports include only API results.
@@ -52,7 +52,7 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 2. Sign in with a SuperAdmin account and verify device edits, user invitations/assignments/deactivation, and preference persistence against dev.
 3. Verify tenant isolation and inactive-device/user denial with real Cognito accounts before granting access to customers.
 5. Verify end-to-end telemetry: ESP32 SIM/GPRS connection -> AWS IoT publish -> IoT Rule/DynamoDB -> API latest endpoint -> dashboard refresh. Check device certificates, Thing/client ID, AWS IoT endpoint/region, topic, and policy if the readings do not arrive.
-6. Build and flash the intended firmware source, then verify actual 10-second readings and cellular/AWS connectivity with device logs. Keep the untracked C: flash-source copy synchronized with the repository firmware.
+6. Build and flash the intended firmware source, then verify 60-second telemetry summaries and cellular/AWS connectivity with device logs. Keep the untracked C: flash-source copy synchronized with the repository firmware.
 7. Run an end-to-end pilot and inspect AWS costs before increasing device count.
 
 ## Backend and frontend work still pending
@@ -67,7 +67,7 @@ The latest Terraform applies changed only the dashboard S3 objects (JavaScript a
 
 ## Production-readiness work still pending
 
-- Recalculate costs: the 10-second telemetry cadence creates roughly six times the ingest/storage writes of a one-minute cadence, while existing cost estimates use one-minute summaries. Dashboard polling also makes API traffic grow with the number of devices and signed-in users.
+- Verify cost estimates against the 60-second telemetry cadence and dashboard polling interval; API traffic still grows with the number of devices and signed-in users.
 - Configure and verify a dedicated encrypted, versioned, locked remote Terraform state backend for production. Keep dev and production accounts/configuration/state separate; review every production plan.
 - Provision a unique IoT certificate and Thing per physical device, seed registry/membership data through a reviewed process, and test certificate revocation and tenant isolation.
 - Secure local commissioning (including the setup portal), protect device credentials, and assess/enable supported secure boot, flash/NVS encryption, signed OTA, rollback, and credential-rotation protections.

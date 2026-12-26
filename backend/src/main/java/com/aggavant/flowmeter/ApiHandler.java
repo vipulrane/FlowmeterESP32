@@ -77,6 +77,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private static final long MAX_HISTORY_MILLIS = 90L * 24 * 60 * 60 * 1000;
     private static final int MAX_HISTORY_ITEMS = 500;
     private static final int MAX_COMPANIES = 5000;
+    private static final int MAX_LATEST_READINGS = 500;
     private static final int MAX_COMPANY_LOGO_BYTES = 2 * 1024 * 1024;
     private static final int MAX_COMPANY_LOGO_BASE64_LENGTH = ((MAX_COMPANY_LOGO_BYTES + 2) / 3) * 4;
     private static final int MAX_FIRMWARE_BYTES = 1_900_000;
@@ -106,6 +107,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
     private final S3Presigner s3Presigner;
     private final String dashboardBucket;
     private final String firmwareBucket;
+    private String batchSummariesTable;
 
     public ApiHandler() {
         this(
@@ -128,6 +130,7 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                 IotClient.builder().region(Region.of(requiredEnv("AWS_REGION"))).build(),
                 S3Presigner.builder().region(Region.of(requiredEnv("AWS_REGION"))).build(),
                 requiredEnv("FIRMWARE_BUCKET"));
+        this.batchSummariesTable = envOrNull("BATCH_SUMMARIES_TABLE");
     }
 
     ApiHandler(
@@ -251,6 +254,20 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
 
             if ("GET".equals(method) && "/v1/devices".equals(path)) {
                 return json(200, Map.of("devices", listDevices(userId, claims)));
+            }
+            if ("GET".equals(method) && "/v1/devices/latest".equals(path)) {
+                return latestReadings(event, userId, claims);
+            }
+            if ("GET".equals(method) && "/v1/batch-summaries".equals(path)) {
+                return batchSummaries(event, userId, claims);
+            }
+            if ("POST".equals(method) && "/v1/admin/batch-summaries/recalculate".equals(path)) {
+                requireSuperAdmin(claims);
+                String companyId = requirePathId(queryParameter(event, "companyId"), "Company ID");
+                BatchSummarySupport support = new BatchSummarySupport(
+                        dynamo, devicesTable, preferencesTable, telemetryTable, batchSummariesTable);
+                support.recalculateCompany(companyId);
+                return json(200, Map.of("status", "recalculated", "companyId", companyId));
             }
             if ("GET".equals(method) && "/v1/companies".equals(path)) {
                 return json(200, Map.of("companies", listUserCompanies(userId)));
@@ -1839,13 +1856,91 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         return json(200, response);
     }
 
+    private APIGatewayV2HTTPResponse latestReadings(
+            APIGatewayV2HTTPEvent event, String userId, Map<String, String> claims) {
+        String companyId = requirePathId(queryParameter(event, "companyId"), "Company ID");
+        Set<String> assignedIds = null;
+        if (!isSuperAdmin(claims)) {
+            List<Map<String, AttributeValue>> memberships = query(
+                    membershipsTable, "userId", userId, "companyId", companyId, null, true);
+            if (memberships.isEmpty()
+                    || "inactive".equals(stringValue(memberships.get(0).get("state")))) {
+                throw new ForbiddenException();
+            }
+            Map<String, AttributeValue> membership = memberships.get(0);
+            assignedIds = isDealer(claims)
+                    && "Dealer".equals(stringValue(membership.get("role")))
+                    ? null
+                    : assignedDeviceIds(membership.get("assignedDeviceIds"));
+        }
+
+        Set<String> deviceFilter = assignedIds;
+        List<Map<String, AttributeValue>> visibleDevices = queryCompanyItems(
+                        devicesTable, "CompanyIndex", companyId).stream()
+                .filter(device -> !"inactive".equals(stringValue(device.get("state"))))
+                .filter(device -> TenantScope.allowsDevice(
+                        deviceFilter, stringValue(device.get("deviceId"))))
+                .toList();
+        if (visibleDevices.size() > MAX_LATEST_READINGS) {
+            throw new BadRequestException(
+                    "The selected company has more devices than the latest-readings response supports");
+        }
+
+        long oldestAcceptedTimestamp = System.currentTimeMillis() - MAX_HISTORY_MILLIS;
+        long newestAcceptedTimestamp = System.currentTimeMillis() + 5 * 60 * 1000L;
+        List<Map<String, Object>> readings = new ArrayList<>();
+        for (Map<String, AttributeValue> device : visibleDevices) {
+            String deviceId = stringValue(device.get("deviceId"));
+            if (deviceId == null || deviceId.isBlank()) continue;
+            TelemetryPage page = queryTelemetry(deviceId, null, null, 1, false);
+            if (page.items().isEmpty()) continue;
+            Object timestamp = page.items().get(0).get("timestamp");
+            if (timestamp instanceof Number eventTime
+                    && eventTime.longValue() >= oldestAcceptedTimestamp
+                    && eventTime.longValue() <= newestAcceptedTimestamp) {
+                readings.add(page.items().get(0));
+            }
+        }
+        return json(200, Map.of("items", readings));
+    }
+
+    private APIGatewayV2HTTPResponse batchSummaries(
+            APIGatewayV2HTTPEvent event, String userId, Map<String, String> claims) {
+        String companyId = requirePathId(queryParameter(event, "companyId"), "Company ID");
+        Set<String> assignedIds = null;
+        if (!isSuperAdmin(claims)) {
+            List<Map<String, AttributeValue>> memberships = query(
+                    membershipsTable, "userId", userId, "companyId", companyId, null, true);
+            if (memberships.isEmpty()
+                    || "inactive".equals(stringValue(memberships.get(0).get("state")))) {
+                throw new ForbiddenException();
+            }
+            Map<String, AttributeValue> membership = memberships.get(0);
+            assignedIds = isDealer(claims)
+                    && "Dealer".equals(stringValue(membership.get("role")))
+                    ? null : assignedDeviceIds(membership.get("assignedDeviceIds"));
+        }
+        if (batchSummariesTable == null) {
+            throw new IllegalStateException("BATCH_SUMMARIES_TABLE is not configured");
+        }
+        QueryResponse response = dynamo.query(QueryRequest.builder()
+                .tableName(batchSummariesTable)
+                .keyConditionExpression("companyId = :companyId")
+                .expressionAttributeValues(Map.of(":companyId", stringAttribute(companyId)))
+                .build());
+        Set<String> deviceFilter = assignedIds;
+        List<Map<String, Object>> items = response.items().stream()
+                .map(ApiHandler::toJsonMap)
+                .filter(item -> TenantScope.allowsDevice(
+                        deviceFilter, item.get("deviceId") == null ? null : item.get("deviceId").toString()))
+                .toList();
+        return json(200, Map.of("items", items));
+    }
+
     private static Map<String, Object> toReportTelemetryItem(Map<String, Object> item) {
         Map<String, Object> result = new HashMap<>();
         copyIfPresent(item, result, "timestamp");
         Object currentFlowRate = item.get("currentFlowRate");
-        if (finiteNumber(currentFlowRate) == null) {
-            currentFlowRate = item.get("avgFlowRate");
-        }
         if (currentFlowRate != null) result.put("currentFlowRate", currentFlowRate);
         copyIfPresent(item, result, "totalizer");
         copyIfPresent(item, result, "flowUnit");
@@ -1860,6 +1955,8 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
         int flowCount = 0;
         boolean volumeComplete = !items.isEmpty();
         Object volumeUnit = null;
+        double firstTotalizer = Double.NaN;
+        double lastTotalizer = Double.NaN;
 
         for (Map<String, Object> item : items) {
             Double currentFlowRate = finiteNumber(item.get("currentFlowRate"));
@@ -1872,14 +1969,18 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
                         maxFlowRate == null ? currentFlowRate : maxFlowRate);
             }
 
-            Double delta = finiteNumber(item.get("totalizerDelta"));
-            if ("legacy_single_sample".equals(item.get("dataQuality"))
-                    || delta == null || delta < 0) {
-                volumeComplete = false;
-            } else {
-                recordedVolume += delta;
+            Double totalizer = finiteNumber(item.get("totalizer"));
+            if (totalizer != null) {
+                if (Double.isNaN(firstTotalizer)) firstTotalizer = totalizer;
+                lastTotalizer = totalizer;
             }
             if (volumeUnit == null) volumeUnit = item.get("volumeUnit");
+        }
+        if (Double.isNaN(firstTotalizer) || Double.isNaN(lastTotalizer)
+                || lastTotalizer < firstTotalizer) {
+            volumeComplete = false;
+        } else {
+            recordedVolume = lastTotalizer - firstTotalizer;
         }
 
         Map<String, Object> summary = new HashMap<>();
@@ -2262,6 +2363,11 @@ public final class ApiHandler implements RequestHandler<APIGatewayV2HTTPEvent, A
             throw new IllegalStateException("Missing required environment variable: " + name);
         }
         return value;
+    }
+
+    private static String envOrNull(String name) {
+        String value = System.getenv(name);
+        return value == null || value.isBlank() ? null : value;
     }
 
     private static final class UnauthorizedException extends RuntimeException { }

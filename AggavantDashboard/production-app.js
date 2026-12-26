@@ -14,6 +14,11 @@
   var latestByDevice = new Map();
   var trendHistory = new Map();
   var refreshTimer = null;
+  var deviceRefreshIntervalMs = 60 * 1000;
+  var batchReportRefreshIntervalMs = 15 * 60 * 1000;
+  var batchReportForceRefresh = false;
+  var userCompaniesCache = null;
+  var adminDevicesCache = new Map();
   var deviceSearch = "";
   var deviceStatusFilter = "all";
   var deviceView = "cards";
@@ -925,7 +930,7 @@
       var serialized = window.sessionStorage.getItem(key);
       if (!serialized) return null;
       var cached = JSON.parse(serialized);
-      if (!cached || cached.version !== 1 || cached.dateKey !== dateKey ||
+      if (!cached || cached.version !== 2 || cached.dateKey !== dateKey ||
           !Number.isFinite(cached.updatedAt) || cached.updatedAt > Date.now() ||
           !(cached.total === null || Number.isFinite(cached.total)) ||
           typeof cached.unit !== "string" || typeof cached.error !== "string" ||
@@ -971,7 +976,7 @@
     if (!key) return;
     try {
       window.sessionStorage.setItem(key, JSON.stringify({
-        version: 1,
+        version: 2,
         dateKey: dateKey,
         total: todayFlowState.total,
         unit: todayFlowState.unit,
@@ -1008,8 +1013,10 @@
     }
     var alreadyLoaded = todayFlowState.companyId === companyId &&
       todayFlowState.dateKey === dayKey && todayFlowState.updatedAt &&
-      Date.now() - todayFlowState.updatedAt < 60 * 1000;
+      Date.now() - todayFlowState.updatedAt < batchReportRefreshIntervalMs &&
+      !batchReportForceRefresh;
     if (todayFlowState.loading || alreadyLoaded || !companyId || list.length === 0) return;
+    batchReportForceRefresh = false;
 
     var requestId = ++todayFlowState.requestId;
     todayFlowState.companyId = companyId;
@@ -1017,90 +1024,58 @@
     todayFlowState.loading = true;
     todayFlowState.error = "";
 
-    Promise.all(scheduledDevices.map(async function (entry) {
-      var device = entry.device;
-      var id = String(device.deviceId || "");
-      if (!id) return { id: id, batches: [] };
-      var reportBatches = currentAndRecentBatchWindows(entry.schedule, scheduleNow);
-      var batches = await Promise.all(reportBatches.map(async function (batch) {
-        var to = Math.max(batch.start, Math.min(batch.end - 1, Date.now()));
-        var result = await fetchHistoryRecords(id, "telemetry", batch.start, to);
-        return {
-          schedule: batch,
-          isCurrentOperatingDay: batch.isCurrentOperatingDay,
-          result: result
-        };
-      }));
-      return { id: id, batches: batches };
-    })).then(function (deviceResults) {
+    apiRequest("/v1/batch-summaries?companyId=" + encodeURIComponent(companyId)).then(function (response) {
       if (requestId !== todayFlowState.requestId || companyId !== companySelect.value) return;
-
+      var summaries = Array.isArray(response.items) ? response.items : [];
       var companyUnits = new Set();
       var companyVolume = 0;
       var companyComplete = true;
       var hasCompanyVolume = false;
       var batchesByDevice = new Map();
 
-      deviceResults.forEach(function (deviceResult) {
-        var hasVolumeSource = false;
+      scheduledDevices.forEach(function (entry) {
+        var id = String(entry.device.deviceId || "");
+        var reportBatches = currentAndRecentBatchWindows(entry.schedule, scheduleNow);
+        var meterBatches = [];
         var meterUnits = new Set();
         var meterTodayUnits = new Set();
         var meterTodayComplete = true;
         var meterTodayVolume = 0;
-        var meterBatches = [];
+        var hasVolumeSource = false;
 
-        deviceResult.batches.forEach(function (entry) {
-          var batch = entry.schedule;
-          var result = entry.result;
-          var volumeItems = result ? result.items.filter(function (item) {
-            return Number.isFinite(Number(item.totalizer));
-          }) : [];
-          var batchUnits = new Set(volumeItems.map(function (item) {
-            return volumeUnit(item.volumeUnit);
-          }));
-          var batchTimestamps = volumeItems.map(function (item) {
-            return Number(item.timestamp);
-          }).filter(function (timestamp) {
-            return Number.isFinite(timestamp) && timestamp > 0;
+        reportBatches.forEach(function (batch) {
+          var operatingDate = batch.operatingDateKey || batch.operatingDate;
+          var summary = summaries.find(function (item) {
+            return String(item.deviceId || "") === id &&
+              String(item.operatingDate || "") === operatingDate &&
+              Number(item.batchIndex) === batch.index &&
+              Number(item.batchStart) === batch.start &&
+              Number(item.batchEnd) === batch.end;
           });
-          var reportTimestamp = batchTimestamps.length > 0
-            ? Math.max.apply(null, batchTimestamps) : batch.start;
-          if (volumeItems.length > 0) {
+          var volume = summary && Number.isFinite(Number(summary.volume))
+            ? Number(summary.volume) : null;
+          var unit = summary && summary.volumeUnit != null
+            ? volumeUnit(summary.volumeUnit) : "";
+          if (volume != null) {
             hasVolumeSource = true;
-            batchUnits.forEach(function (unit) { meterUnits.add(unit); });
-            if (entry.isCurrentOperatingDay) {
-              batchUnits.forEach(function (unit) { meterTodayUnits.add(unit); });
+            if (unit) meterUnits.add(unit);
+            if (batch.isCurrentOperatingDay) {
+              if (unit) meterTodayUnits.add(unit);
             }
           }
-
           var status = batch.status;
-          var volume = null;
-          var unit = batchUnits.size === 1 ? Array.from(batchUnits)[0] : "";
-          if (volumeItems.length > 0 && result.summary &&
-              result.summary.volumeComplete === true &&
-              Number.isFinite(Number(result.summary.recordedVolume)) &&
-              batchUnits.size === 1 && unit !== "Unknown volume unit") {
-            volume = Number(result.summary.recordedVolume);
-          } else if (volumeItems.length > 0) {
-            status = "incomplete";
-          } else if (status !== "upcoming" && result && result.items.length > 0) {
-            status = "unavailable";
-          } else if (status !== "upcoming") {
-            status = "no-reading";
-          }
-          if (entry.isCurrentOperatingDay) {
-            if (volume == null) {
-              meterTodayComplete = false;
-            } else {
-              meterTodayVolume += volume;
-            }
+          if (volume == null && status !== "upcoming") status = "no-reading";
+          if (batch.isCurrentOperatingDay) {
+            if (volume == null) meterTodayComplete = false;
+            else meterTodayVolume += volume;
           }
           meterBatches.push({
             label: batch.label,
             start: batch.start,
             end: batch.end,
-            isCurrentOperatingDay: entry.isCurrentOperatingDay,
-            reportTimestamp: reportTimestamp,
+            isCurrentOperatingDay: batch.isCurrentOperatingDay,
+            reportTimestamp: summary && Number.isFinite(Number(summary.lastTimestamp))
+              ? Number(summary.lastTimestamp) : batch.start,
             scheduleStatus: batch.status,
             status: status,
             volume: volume,
@@ -1119,7 +1094,7 @@
             companyComplete = false;
           }
         }
-        batchesByDevice.set(deviceResult.id, {
+        batchesByDevice.set(id, {
           hasVolumeSource: hasVolumeSource,
           batches: meterBatches
         });
@@ -1131,11 +1106,11 @@
         todayFlowState.total = companyVolume;
         todayFlowState.unit = Array.from(companyUnits)[0];
       } else if (!hasCompanyVolume) {
-        todayFlowState.error = "No flowmeter totalizer readings are available in this operating day.";
+        todayFlowState.error = "No flowmeter batch summaries are available.";
       } else if (companyUnits.size > 1) {
         todayFlowState.error = "Flowmeters use different volume units.";
       } else {
-        todayFlowState.error = "Complete volume readings are not available for every batch.";
+        todayFlowState.error = "Complete batch summaries are not available for every batch.";
       }
       todayFlowState.loading = false;
       todayFlowState.updatedAt = Date.now();
@@ -2185,7 +2160,8 @@
       '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="12" width="4" height="9" rx="1"/>' +
       '<rect x="10" y="7" width="4" height="14" rx="1"/><rect x="17" y="3" width="4" height="18" rx="1"/></svg></span>',
       "<div><h1>Dashboard</h1><p>Live monitoring of your flowmeters</p></div></div>",
-      '<div class="heading-actions"><span class="refresh-summary">Auto-refresh · 10 sec</span>',
+      '<div class="heading-actions"><span class="refresh-summary">Auto-refresh · ' +
+      String(deviceRefreshIntervalMs / 1000) + ' sec</span>',
       '<button class="button small" id="refresh-button" type="button">↻ Refresh</button></div></div>',
       '<section class="stats-grid" aria-label="Live flowmeter summary">', buildStats(list), "</section>",
       '<section class="lower-grid">',
@@ -2243,7 +2219,7 @@
       '" data-device-view="table" type="button">☷ Table</button></div></div></div>',
       '<div class="panel-body"><div id="device-list"></div></div></section>',
       '<p class="production-note">Last dashboard check: ', escapeHtml(lastRefresh),
-      ' · Authorized data refreshes every 10 seconds.</p>'
+      ' · Authorized data refreshes every ', String(deviceRefreshIntervalMs / 1000), ' seconds.</p>'
     ].join("");
 
     var statusFilter = document.getElementById("device-status-filter");
@@ -3535,28 +3511,38 @@
     }
   }
 
-  async function loadReadings(preferredCompanyId) {
+  async function loadReadings(preferredCompanyId, forceMetadataRefresh) {
     try {
+      var refreshMetadata = Boolean(forceMetadataRefresh);
+      if (refreshMetadata) {
+        adminCompanies = null;
+        userCompaniesCache = null;
+        adminDevicesCache.clear();
+      }
+
       var companies;
       if (isSuperAdmin) {
-        if (!adminCompanies) {
+        if (!adminCompanies && refreshMetadata) {
           var companyResult = await apiRequest("/v1/admin/companies");
           adminCompanies = Array.isArray(companyResult.companies) ? companyResult.companies : [];
         }
-        companies = adminCompanies.map(function (company) {
+        companies = (adminCompanies || []).map(function (company) {
           return [company.companyId, company.companyName || company.companyId, company.logoKey || ""];
         });
       } else {
-        var results = await Promise.all([
-          apiRequest("/v1/devices"),
-          apiRequest("/v1/companies")
-        ]);
-        devices = Array.isArray(results[0].devices) ? results[0].devices : [];
-        var userCompanies = Array.isArray(results[1].companies) ? results[1].companies : [];
-        companyRoles = new Map(userCompanies.map(function (company) {
-          return [company.companyId, company.role];
-        }));
-        companies = userCompanies.map(function (company) {
+        if (!userCompaniesCache && refreshMetadata) {
+          var results = await Promise.all([
+            apiRequest("/v1/devices"),
+            apiRequest("/v1/companies")
+          ]);
+          devices = Array.isArray(results[0].devices) ? results[0].devices : [];
+          userCompaniesCache = Array.isArray(results[1].companies)
+            ? results[1].companies : [];
+          companyRoles = new Map(userCompaniesCache.map(function (company) {
+            return [company.companyId, company.role];
+          }));
+        }
+        companies = (userCompaniesCache || []).map(function (company) {
           return [company.companyId, company.companyName || company.companyId, company.logoKey || ""];
         });
       }
@@ -3592,23 +3578,40 @@
       }
 
       if (isSuperAdmin && companySelect.value) {
-        var adminDeviceResult = await apiRequest(
-          "/v1/admin/devices?companyId=" + encodeURIComponent(companySelect.value));
-        devices = Array.isArray(adminDeviceResult.devices)
-          ? adminDeviceResult.devices.filter(function (device) { return device.state !== "inactive"; })
-          : [];
-      }
-      var nextReadings = new Map();
-      await Promise.all(devices.map(async function (device) {
-        var id = String(device.deviceId || "");
-        if (!id) return;
-        try {
-          var latest = await apiRequest("/v1/devices/" + encodeURIComponent(id) + "/latest");
-          if (latest.item) nextReadings.set(id, latest.item);
-        } catch (error) {
-          if (error.message.indexOf("HTTP 404") === -1) throw error;
+        var cachedAdminDevices = adminDevicesCache.get(companySelect.value);
+        if (!cachedAdminDevices && refreshMetadata) {
+          var adminDeviceResult = await apiRequest(
+            "/v1/admin/devices?companyId=" + encodeURIComponent(companySelect.value));
+          cachedAdminDevices = Array.isArray(adminDeviceResult.devices)
+            ? adminDeviceResult.devices.filter(function (device) { return device.state !== "inactive"; })
+            : [];
+          adminDevicesCache.set(companySelect.value, cachedAdminDevices);
         }
-      }));
+        devices = cachedAdminDevices || [];
+      }
+
+      var nextReadings = new Map();
+      try {
+        if (!companySelect.value) throw new Error("No organization selected");
+        var batchReadings = await apiRequest(
+          "/v1/devices/latest?companyId=" + encodeURIComponent(companySelect.value));
+        (Array.isArray(batchReadings.items) ? batchReadings.items : []).forEach(function (item) {
+          var id = String(item.deviceId || "");
+          if (id) nextReadings.set(id, item);
+        });
+      } catch (error) {
+        if (error.message.indexOf("HTTP 404") === -1) throw error;
+        await Promise.all(devices.map(async function (device) {
+          var id = String(device.deviceId || "");
+          if (!id) return;
+          try {
+            var latest = await apiRequest("/v1/devices/" + encodeURIComponent(id) + "/latest");
+            if (latest.item) nextReadings.set(id, latest.item);
+          } catch (latestError) {
+            if (latestError.message.indexOf("HTTP 404") === -1) throw latestError;
+          }
+        }));
+      }
       applyParameterUnitOverrides(nextReadings);
       recordTrendSamples(nextReadings);
       latestByDevice = nextReadings;
@@ -3626,7 +3629,9 @@
       }
       app.innerHTML = '<section class="panel auth-panel"><h1>Unable to load dashboard data</h1>' +
         "<p>" + escapeHtml(error.message) + '</p><button class="button primary" id="retry-button">Retry</button></section>';
-      document.getElementById("retry-button").addEventListener("click", loadReadings);
+      document.getElementById("retry-button").addEventListener("click", function () {
+        loadReadings(undefined, true);
+      });
       document.querySelector(".live-status").innerHTML = "<i></i>API unavailable";
     }
   }
@@ -3666,7 +3671,7 @@
         if (selectedOption) selectedOption.setAttribute("data-logo-key", logoResponse.logoKey);
         updateCompanyHeader();
         showToast("Company logo updated.");
-        await loadReadings(companyId);
+        await loadReadings(companyId, true);
         await loadActiveAdminPage();
         return;
       }
@@ -3732,7 +3737,7 @@
           companyName: values.get("companyName")
         });
         adminCompanies = null;
-        await loadReadings(companyResponse.company.companyId);
+        await loadReadings(companyResponse.company.companyId, true);
         await loadActiveAdminPage();
         showToast("Organization created.");
         return;
@@ -3771,7 +3776,7 @@
           deviceFormDraft = null;
           showToast("Flowmeter added.");
         }
-        await loadReadings();
+        await loadReadings(undefined, true);
         if (activePage === "devices") await loadAdminDevices();
         return;
       }
@@ -3889,7 +3894,7 @@
       await apiRequest("/v1/admin/devices/" + encodeURIComponent(deviceId), "PATCH", { state: state });
       if (editingDeviceId === deviceId && state === "inactive") editingDeviceId = "";
       showToast(state === "inactive" ? "Flowmeter deactivated." : "Flowmeter reactivated.");
-      await loadReadings();
+      await loadReadings(undefined, true);
       if (activePage === "devices") await loadAdminDevices();
     } catch (error) {
       adminError = error.message;
@@ -3940,8 +3945,10 @@
     updateNavigation();
     if (tvDisplay) activePage = "flowmeters";
 
-    await loadReadings();
-    refreshTimer = window.setInterval(loadReadings, 10000);
+    await loadReadings(undefined, true);
+    refreshTimer = window.setInterval(function () {
+      loadReadings();
+    }, deviceRefreshIntervalMs);
   }
 
   async function start() {
@@ -4026,7 +4033,7 @@
       historyError = "";
       settingsError = "";
       settingsNotice = "";
-      await loadReadings();
+      await loadReadings(undefined, true);
       await loadActiveAdminPage();
     });
     app.addEventListener("click", function (event) {
@@ -4081,7 +4088,8 @@
       } else if (target.hasAttribute("data-close-device-edit")) {
         closeDeviceFormDialog();
       } else if (target.id === "refresh-button") {
-        loadReadings();
+        batchReportForceRefresh = true;
+        loadReadings(undefined, true);
       } else if (target.getAttribute("data-parameter-action") === "read") {
         requestDeviceParameters(parameterDialogDeviceId, "read");
       } else if (target.id === "load-history-button") {

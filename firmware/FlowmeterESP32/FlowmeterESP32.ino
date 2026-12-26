@@ -10,8 +10,9 @@
  *    saved STA Wi-Fi profiles with active WAN reachability probing.
  *  - Prefers SIM800L GSM/GPRS cellular at boot and falls back to saved Wi-Fi profiles
  *    when cellular is unavailable.
- *  - Publishes telemetry readings every 10 seconds and receives per-device configuration updates via AWS IoT Core.
+ *  - Samples every 10 seconds, publishes aggregated telemetry summaries every 60 seconds, and receives per-device configuration updates via AWS IoT Core.
  */
+#include "Config.h"
 #include "ModbusManager.h"
 #include "WifiManager.h"
 #include "WebServerManager.h"
@@ -237,7 +238,7 @@ void loop()
     }
 
     // ----------------------------------------------------
-    // Sample and publish telemetry every 10 seconds.
+    // Sample every 10 seconds and publish an aggregated summary every 60 seconds.
     // ----------------------------------------------------
     static unsigned long lastRead = 0;
     static unsigned long lastSummaryAttempt = 0;
@@ -265,7 +266,7 @@ void loop()
             }
         }
 
-        if (millis() - lastSummaryAttempt >= 10000)
+        if (millis() - lastSummaryAttempt >= TELEMETRY_PUBLISH_INTERVAL_MS)
         {
             lastSummaryAttempt = millis();
             publishPendingSummary(sampleTimeMs);

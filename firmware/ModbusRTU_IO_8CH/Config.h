@@ -1,7 +1,7 @@
 #ifndef MODBUS_IO_8CH_CONFIG_H
 #define MODBUS_IO_8CH_CONFIG_H
 
-#define MODBUS_IO_FIRMWARE_VERSION "1.0.4"
+#define MODBUS_IO_FIRMWARE_VERSION "1.0.5"
 
 // This ESP32 bus connects only to the Waveshare analog input module.
 #define MODBUS_IO_DEFAULT_SLAVE_ID 2
@@ -11,7 +11,7 @@
 #define AWS_IOT_ENDPOINT "a3g96us3gpnxz1-ats.iot.ap-south-1.amazonaws.com"
 #define AWS_IOT_CLIENT_ID "MODBUS-RTU-IO-8CH"
 #define AWS_IOT_BASIC_INGEST_TOPIC "$aws/rules/aggavant_flowmeter_summary_dev/esp32/flowmeter/summary"
-#define AWS_TELEMETRY_PUBLISH_INTERVAL_MS 10000
+#define AWS_TELEMETRY_PUBLISH_INTERVAL_MS 60000UL
 
 // ESP32-SIM7670/VER 2.0 UART2 RS-485 interface.
 // Use IO15/IO16 so UART0 USB pins GPIO43/44 remain available for Serial Monitor.

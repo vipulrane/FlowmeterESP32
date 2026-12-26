@@ -3,7 +3,7 @@
  * @brief AWS IoT Core TLS MQTT client, shadow/command subscriber, and telemetry publisher.
  *
  * Synchronizes NTP time for X.509 certificate verification, maintains the MQTT connection
- * over Wi-Fi or SIM800L GSM fallback, publishes 10-second telemetry summaries, and handles remote
+ * over Wi-Fi or SIM800L GSM fallback, publishes 60-second telemetry summaries, and handles remote
  * Wi-Fi and Modbus configuration commands.
  */
 #ifndef AWS_MQTT_MANAGER_H

@@ -3,7 +3,7 @@
  * @brief Mutual-TLS AWS IoT Core MQTT client for telemetry publishing and remote configuration.
  *
  * Uses device X.509 certificates from `Secrets.h`, syncs system time via NTP for TLS validation,
- * subscribes to settings/Wi-Fi commands, and publishes 10-second telemetry summaries.
+ * subscribes to settings/Wi-Fi commands, and publishes 60-second telemetry summaries.
  */
 #include "AwsMqttManager.h"
 #include "Config.h"

@@ -586,16 +586,19 @@ class ApiHandlerSecurityTest {
                                 "companyId", AttributeValue.builder().s("company-1").build())).build();
                     }
                     if ("query".equals(method.getName())) {
-                        return QueryResponse.builder().items(List.of(Map.of(
-                                "timestamp", AttributeValue.builder().n(Long.toString(timestamp)).build(),
-                                "avgFlowRate", AttributeValue.builder().n("1.25").build(),
-                                "maxFlowRate", AttributeValue.builder().n("1.5").build(),
-                                "totalizer", AttributeValue.builder().n("420.5").build(),
-                                "totalizerDelta", AttributeValue.builder().n("0.25").build(),
-                                "dataQuality", AttributeValue.builder().s("complete").build(),
-                                "flowUnit", AttributeValue.builder().n("2").build(),
-                                "volumeUnit", AttributeValue.builder().n("7").build(),
-                                "networkType", AttributeValue.builder().s("cellular").build()))).build();
+                        return QueryResponse.builder().items(List.of(
+                                Map.of(
+                                        "timestamp", AttributeValue.builder().n(Long.toString(timestamp - 1)).build(),
+                                        "currentFlowRate", AttributeValue.builder().n("1.25").build(),
+                                        "totalizer", AttributeValue.builder().n("420.25").build(),
+                                        "flowUnit", AttributeValue.builder().n("2").build(),
+                                        "volumeUnit", AttributeValue.builder().n("7").build()),
+                                Map.of(
+                                        "timestamp", AttributeValue.builder().n(Long.toString(timestamp)).build(),
+                                        "currentFlowRate", AttributeValue.builder().n("1.25").build(),
+                                        "totalizer", AttributeValue.builder().n("420.5").build(),
+                                        "flowUnit", AttributeValue.builder().n("2").build(),
+                                        "volumeUnit", AttributeValue.builder().n("7").build()))).build();
                     }
                     throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
                 });
@@ -609,20 +612,20 @@ class ApiHandlerSecurityTest {
 
         var response = handler.handleRequest(event, null);
         JsonNode body = new ObjectMapper().readTree(response.getBody());
-        JsonNode item = body.path("items").get(0);
+        JsonNode item = body.path("items").get(1);
 
         assertEquals(200, response.getStatusCode());
         assertEquals(5, item.size());
         assertEquals(timestamp, item.path("timestamp").asLong());
         assertEquals(1.25, item.path("currentFlowRate").asDouble());
         assertEquals(420.5, item.path("totalizer").asDouble());
-        assertFalse(item.has("maxFlowRate"));
+        assertFalse(item.has("avgFlowRate"));
         assertFalse(item.has("totalizerDelta"));
         assertFalse(item.has("dataQuality"));
         assertFalse(item.has("networkType"));
-        assertEquals(1.25, body.path("summary").path("flowTotal").asDouble());
-        assertEquals(1, body.path("summary").path("flowCount").asInt());
-        assertEquals(1.5, body.path("summary").path("peakFlowRate").asDouble());
+        assertEquals(2.5, body.path("summary").path("flowTotal").asDouble());
+        assertEquals(2, body.path("summary").path("flowCount").asInt());
+        assertEquals(1.25, body.path("summary").path("peakFlowRate").asDouble());
         assertEquals(0.25, body.path("summary").path("recordedVolume").asDouble());
     }
 
@@ -1874,6 +1877,67 @@ class ApiHandlerSecurityTest {
 
         assertEquals(200, response.getStatusCode());
         assertTrue(response.getBody().contains("\"deviceId\":\"meter-1\""));
+    }
+
+    @Test
+    void batchLatestReadingsReturnsOnlyAssignedCompanyDevices() throws Exception {
+        Map<String, AttributeValue> membership = Map.of(
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "role", AttributeValue.builder().s("EndUser").build(),
+                "state", AttributeValue.builder().s("active").build(),
+                "assignedDeviceIds", AttributeValue.builder().ss("meter-1").build());
+        Map<String, AttributeValue> assignedDevice = Map.of(
+                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "state", AttributeValue.builder().s("active").build());
+        Map<String, AttributeValue> otherDevice = Map.of(
+                "deviceId", AttributeValue.builder().s("meter-2").build(),
+                "companyId", AttributeValue.builder().s("company-1").build(),
+                "state", AttributeValue.builder().s("active").build());
+        Map<String, AttributeValue> reading = Map.of(
+                "deviceId", AttributeValue.builder().s("meter-1").build(),
+                "timestamp", AttributeValue.builder()
+                        .n(Long.toString(System.currentTimeMillis())).build());
+        AtomicReference<List<String>> queriedTelemetryDevices =
+                new AtomicReference<>(new java.util.ArrayList<>());
+        DynamoDbClient dynamo = (DynamoDbClient) Proxy.newProxyInstance(
+                DynamoDbClient.class.getClassLoader(),
+                new Class<?>[] { DynamoDbClient.class },
+                (proxy, method, arguments) -> {
+                    if ("query".equals(method.getName())) {
+                        QueryRequest request = (QueryRequest) arguments[0];
+                        if ("memberships".equals(request.tableName())) {
+                            return QueryResponse.builder().items(List.of(membership)).build();
+                        }
+                        if ("devices".equals(request.tableName())) {
+                            return QueryResponse.builder()
+                                    .items(List.of(assignedDevice, otherDevice)).build();
+                        }
+                        if ("summaries".equals(request.tableName())) {
+                            String deviceId = request.expressionAttributeValues().get(":deviceId").s();
+                            queriedTelemetryDevices.get().add(deviceId);
+                            return QueryResponse.builder()
+                                    .items("meter-1".equals(deviceId) ? List.of(reading) : List.of())
+                                    .build();
+                        }
+                    }
+                    throw new UnsupportedOperationException("Unexpected DynamoDB operation: " + method.getName());
+                });
+        ApiHandler handler = new ApiHandler(dynamo, "devices", "memberships", "summaries", "alarms");
+        APIGatewayV2HTTPEvent base = authorizedGet("user-1", "/v1/devices/latest");
+        APIGatewayV2HTTPEvent event = APIGatewayV2HTTPEvent.builder()
+                .withRawPath(base.getRawPath())
+                .withRequestContext(base.getRequestContext())
+                .withQueryStringParameters(Map.of("companyId", "company-1"))
+                .build();
+
+        var response = handler.handleRequest(event, null);
+        JsonNode body = new ObjectMapper().readTree(response.getBody());
+
+        assertEquals(200, response.getStatusCode());
+        assertEquals(1, body.path("items").size());
+        assertEquals("meter-1", body.path("items").get(0).path("deviceId").asText());
+        assertEquals(List.of("meter-1"), queriedTelemetryDevices.get());
     }
 
     @Test

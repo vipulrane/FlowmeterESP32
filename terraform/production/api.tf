@@ -103,6 +103,15 @@ resource "aws_iam_role_policy" "api_data" {
         ]
       },
       {
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query"
+        ]
+        Resource = aws_dynamodb_table.batch_summaries.arn
+      },
+      {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem"]
         Resource = aws_dynamodb_table.device_parameter_commands.arn
@@ -132,7 +141,82 @@ resource "aws_iam_role_policy" "api_data" {
 
 resource "aws_cloudwatch_log_group" "api" {
   name              = "/aws/lambda/${var.project_name}-api-${var.environment}"
-  retention_in_days = 14
+  retention_in_days = 3
+}
+
+resource "aws_cloudwatch_log_group" "batch_summary_processor" {
+  name              = "/aws/lambda/${var.project_name}-batch-summary-${var.environment}"
+  retention_in_days = 3
+}
+
+resource "aws_iam_role" "batch_summary_processor" {
+  name = "${var.project_name}-batch-summary-${var.environment}"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "batch_summary_processor" {
+  name = "${var.project_name}-batch-summary-data-${var.environment}"
+  role = aws_iam_role.batch_summary_processor.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:PutItem",
+          "dynamodb:Query"
+        ]
+        Resource = [
+          aws_dynamodb_table.devices.arn,
+          "${aws_dynamodb_table.devices.arn}/index/*",
+          aws_dynamodb_table.preferences.arn,
+          aws_dynamodb_table.summaries.arn,
+          aws_dynamodb_table.batch_summaries.arn
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+        ]
+        Resource = "arn:aws:logs:${var.aws_region}:${var.aws_account_id}:log-group:${aws_cloudwatch_log_group.batch_summary_processor.name}:*"
+      }
+    ]
+  })
+}
+
+resource "aws_lambda_function" "batch_summary_processor" {
+  function_name    = "${var.project_name}-batch-summary-${var.environment}"
+  role             = aws_iam_role.batch_summary_processor.arn
+  runtime          = "java17"
+  handler          = "com.aggavant.flowmeter.BatchSummaryHandler::handleRequest"
+  filename         = var.lambda_artifact_path
+  source_code_hash = filebase64sha256(var.lambda_artifact_path)
+  memory_size      = 512
+  timeout          = 30
+
+  environment {
+    variables = {
+      DEVICES_TABLE         = aws_dynamodb_table.devices.name
+      PREFERENCES_TABLE     = aws_dynamodb_table.preferences.name
+      TELEMETRY_TABLE       = aws_dynamodb_table.summaries.name
+      BATCH_SUMMARIES_TABLE = aws_dynamodb_table.batch_summaries.name
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.batch_summary_processor]
 }
 
 resource "aws_lambda_function" "api" {
@@ -152,6 +236,7 @@ resource "aws_lambda_function" "api" {
       TELEMETRY_TABLE                 = aws_dynamodb_table.summaries.name
       ALARMS_TABLE                    = aws_dynamodb_table.alarms.name
       DEVICE_PARAMETER_COMMANDS_TABLE = aws_dynamodb_table.device_parameter_commands.name
+      BATCH_SUMMARIES_TABLE           = aws_dynamodb_table.batch_summaries.name
       COMPANIES_TABLE                 = aws_dynamodb_table.companies.name
       PREFERENCES_TABLE               = aws_dynamodb_table.preferences.name
       USER_POOL_ID                    = aws_cognito_user_pool.users.id
@@ -218,6 +303,30 @@ resource "aws_apigatewayv2_route" "companies" {
 resource "aws_apigatewayv2_route" "latest" {
   api_id             = aws_apigatewayv2_api.http.id
   route_key          = "GET /v1/devices/{deviceId}/latest"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "latest_company" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/devices/latest"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "batch_summaries" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "GET /v1/batch-summaries"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
+resource "aws_apigatewayv2_route" "batch_summaries_recalculate" {
+  api_id             = aws_apigatewayv2_api.http.id
+  route_key          = "POST /v1/admin/batch-summaries/recalculate"
   target             = "integrations/${aws_apigatewayv2_integration.api.id}"
   authorization_type = "JWT"
   authorizer_id      = aws_apigatewayv2_authorizer.cognito.id

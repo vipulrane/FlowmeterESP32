@@ -79,7 +79,7 @@ changes. The dashboard telemetry field is `ai8CurrentUa`.
 
 The dev AWS IoT Thing and dashboard device are registered as
 `MODBUS-RTU-IO-8CH` under company `Warana`. The publisher sends a sample every
-10 seconds to AWS IoT Basic Ingest, using `ai8CurrentUa` in microamps and
+60 seconds to AWS IoT Basic Ingest, using `ai8CurrentUa` in microamps and
 `signalDbm` for the Wi-Fi signal-strength indicator. The dashboard displays
 that raw current; it does not infer flow.
 

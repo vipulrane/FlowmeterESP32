@@ -102,7 +102,7 @@ resource "aws_kinesis_firehose_delivery_stream" "summaries" {
 
 resource "aws_cloudwatch_log_group" "firehose" {
   name              = "/aws/kinesisfirehose/${var.project_name}-summaries-${var.environment}"
-  retention_in_days = 14
+  retention_in_days = 3
 }
 
 resource "aws_iam_role" "iot_rule" {
@@ -153,7 +153,7 @@ resource "aws_iot_topic_rule" "summaries" {
   description = "Store enabled device summaries in DynamoDB and the buffered S3 archive."
   enabled     = true
   sql_version = "2016-03-23"
-  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality, networkType, signalDbm, firmwareVersion, ai8CurrentUa FROM '${var.mqtt_summary_topic}'"
+  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, totalizer, flowUnit, volumeUnit FROM '${var.mqtt_summary_topic}'"
 
   dynamodbv2 {
     role_arn = aws_iam_role.iot_rule.arn
@@ -179,12 +179,32 @@ resource "aws_iot_topic_rule" "summaries" {
   depends_on = [aws_iam_role_policy.iot_rule]
 }
 
+resource "aws_lambda_permission" "batch_summary_iot" {
+  statement_id  = "AllowIoTSummaryInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.batch_summary_processor.function_name
+  principal     = "iot.amazonaws.com"
+  source_arn    = "arn:aws:iot:${var.aws_region}:${var.aws_account_id}:rule/${local.summary_rule_name}_batch"
+}
+
+resource "aws_iot_topic_rule" "batch_summaries" {
+  name        = "${local.summary_rule_name}_batch"
+  description = "Update precomputed batch summaries from telemetry."
+  enabled     = true
+  sql_version = "2016-03-23"
+  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, totalizer, volumeUnit FROM '${var.mqtt_summary_topic}'"
+
+  lambda {
+    function_arn = aws_lambda_function.batch_summary_processor.arn
+  }
+}
+
 resource "aws_iot_topic_rule" "summaries_dynamo_only" {
   name        = local.dynamo_rule_name
   description = "Store enabled device summaries in DynamoDB without S3 archival."
   enabled     = true
   sql_version = "2016-03-23"
-  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, timestamp() AS ingestedAtMs, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, avgFlowRate, minFlowRate, maxFlowRate, totalizer, totalizerDelta, avgVelocity, flowUnit, volumeUnit, epdAlarm, excitationAlarm, alarmCount, sampleCount, sequence, dataQuality, networkType, signalDbm, firmwareVersion, ai8CurrentUa FROM '${var.mqtt_summary_topic}'"
+  sql         = "SELECT clientId() AS deviceId, eventTimeMs AS timestamp, (floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt, currentFlowRate, totalizer, flowUnit, volumeUnit FROM '${var.mqtt_summary_topic}'"
 
   dynamodbv2 {
     role_arn = aws_iam_role.iot_rule.arn
@@ -211,15 +231,10 @@ resource "aws_iot_topic_rule" "legacy_telemetry" {
   enabled     = true
   sql_version = "2016-03-23"
   sql = join(" ", [
-    "SELECT clientId() AS deviceId, timestamp() AS timestamp, timestamp() AS ingestedAtMs,",
+    "SELECT clientId() AS deviceId, timestamp() AS timestamp,",
     "(floor(timestamp() / 1000) + ${var.summary_retention_days * 86400}) AS expiresAt,",
-    "timestamp() AS eventTimeMs, timestamp() AS periodStartMs,",
-    "flow_rate AS currentFlowRate, flow_rate AS avgFlowRate, flow_rate AS minFlowRate, flow_rate AS maxFlowRate,",
-    "totalizer AS totalizer, 0 AS totalizerDelta, velocity AS avgVelocity,",
-    "flow_unit AS flowUnit, volume_unit AS volumeUnit,",
-    "epd_alarm AS epdAlarm, exc_alarm AS excitationAlarm,",
-    "(epd_alarm + exc_alarm) AS alarmCount, 1 AS sampleCount, 0 AS sequence,",
-    "'legacy_single_sample' AS dataQuality, 'unknown' AS networkType",
+    "flow_rate AS currentFlowRate, totalizer AS totalizer,",
+    "flow_unit AS flowUnit, volume_unit AS volumeUnit",
     "FROM '${local.legacy_telemetry_topic}'",
     "WHERE clientId() = 'ESP32_Flowmeter'"
   ])
